@@ -1,0 +1,330 @@
+diff --git a/dist/authorize-BJStuGWz.mjs b/dist/authorize-BJStuGWz.mjs
+index 485ef4afdaa7dc511d1f35dbe6bfc0cd66c35011..9d1edf303983707ef812775012dfb40a926c3dc7 100644
+--- a/dist/authorize-BJStuGWz.mjs
++++ b/dist/authorize-BJStuGWz.mjs
+@@ -110,6 +110,11 @@ function getRequestedUserInfoClaims(value, supportedClaims) {
+ 	const allowed = new Set(supportedClaims);
+ 	return names.filter((name) => allowed.has(name));
+ }
++const ID_TOKEN_EMAIL_CLAIMS = ["email", "email_verified"];
++function getRequestedIdTokenClaims(value, supportedClaims) {
++	const claims = parseOidcClaimsRequestObject(value)?.id_token ?? {};
++	return ID_TOKEN_EMAIL_CLAIMS.filter((name) => Object.hasOwn(claims, name) && supportedClaims.includes(name));
++}
+ function canSatisfyEssentialAcrRequest(value, currentAcr) {
+ 	const claimsRequest = parseOidcClaimsRequestObject(value);
+ 	if (!claimsRequest) return value === void 0;
+@@ -119,15 +124,17 @@ function canSatisfyEssentialAcrRequest(value, currentAcr) {
+ 	const valuesMatch = acrRequest.values === void 0 || acrRequest.values.includes(currentAcr);
+ 	return valueMatches && valuesMatch;
+ }
+-function filterClaimsRequestUserInfoClaims(value, allowedUserInfoClaims) {
++function filterClaimsRequestUserInfoClaims(value, allowedUserInfoClaims, allowedIdTokenClaims) {
+ 	const claimsRequest = parseOidcClaimsRequestObject(value);
+ 	if (!claimsRequest) return void 0;
+ 	const allowedClaimSet = new Set(allowedUserInfoClaims);
+ 	const userInfoClaims = Object.fromEntries(Object.entries(claimsRequest.userinfo ?? {}).filter(([claim]) => allowedClaimSet.has(claim)));
+-	const filteredClaimsRequest = Object.keys(userInfoClaims).length ? {
++	const idTokenClaims = Object.fromEntries(Object.entries(claimsRequest.id_token ?? {}).filter(([claim]) => !ID_TOKEN_EMAIL_CLAIMS.includes(claim) || allowedIdTokenClaims.includes(claim)));
++	const filteredClaimsRequest = Object.fromEntries(Object.entries({
+ 		...claimsRequest,
+-		userinfo: userInfoClaims
+-	} : Object.fromEntries(Object.entries(claimsRequest).filter(([key]) => key !== "userinfo"));
++		userinfo: Object.keys(userInfoClaims).length ? userInfoClaims : void 0,
++		id_token: Object.keys(idTokenClaims).length ? idTokenClaims : void 0
++	}).filter(([, value]) => value !== void 0));
+ 	return Object.keys(filteredClaimsRequest).length ? filteredClaimsRequest : void 0;
+ }
+ // src/standard-claims.ts
+@@ -204,6 +211,7 @@ async function consentEndpoint(ctx, opts, authorize) {
+ 	const originalRequestedScopes = query.get("scope")?.split(" ") ?? [];
+ 	const supportedClaims = getSupportedClaims(opts);
+ 	const originalRequestedUserInfoClaims = getRequestedUserInfoClaims(query.get("claims"), supportedClaims);
++	const originalRequestedIdTokenClaims = getRequestedIdTokenClaims(query.get("claims"), supportedClaims);
+ 	const clientId = query.get("client_id");
+ 	if (!clientId) throw new APIError("BAD_REQUEST", {
+ 		error_description: "client_id is required",
+@@ -218,6 +226,11 @@ async function consentEndpoint(ctx, opts, authorize) {
+ 	}
+ 	const acceptedClaims = ctx.body.claims;
+ 	const acceptedUserInfoClaims = acceptedClaims !== void 0 ? getRequestedUserInfoClaims(acceptedClaims, supportedClaims) : originalRequestedUserInfoClaims;
++	const acceptedIdTokenClaims = acceptedClaims !== void 0 ? getRequestedIdTokenClaims(acceptedClaims, supportedClaims) : originalRequestedIdTokenClaims;
++	if (!acceptedIdTokenClaims.every((claim) => originalRequestedIdTokenClaims.includes(claim))) throw new APIError("BAD_REQUEST", {
++		error_description: "Claim not originally requested",
++		error: "invalid_request"
++	});
+ 	if (acceptedClaims !== void 0 && !acceptedUserInfoClaims.every((claim) => originalRequestedUserInfoClaims.includes(claim))) throw new APIError("BAD_REQUEST", {
+ 		error_description: "Claim not originally requested",
+ 		error: "invalid_request"
+@@ -226,7 +239,7 @@ async function consentEndpoint(ctx, opts, authorize) {
+ 		const redirectUri = await resolveTrustedRedirectUri(ctx, opts, clientId, query.get("redirect_uri") ?? void 0);
+ 		return {
+ 			redirect: true,
+-			url: redirectUri ? formatErrorURL(redirectUri, "access_denied", "User denied access", query.get("state") ?? void 0, getIssuer(ctx, opts)) : getErrorURL(ctx, "access_denied", "User denied access")
++			url: redirectUri ? formatErrorURL(redirectUri, "access_denied", "Access denied", query.get("state") ?? void 0, getIssuer(ctx, opts)) : getErrorURL(ctx, "access_denied", "Access denied")
+ 		};
+ 	}
+ 	const session = await getSessionFromCtx(ctx);
+@@ -237,6 +250,13 @@ async function consentEndpoint(ctx, opts, authorize) {
+ 		ctx.query = searchParamsToQuery(query);
+ 		return await authorize(ctx);
+ 	}
++	if (opts.authorizeUser) {
++		const client = await getClient(ctx, opts, clientId);
++		if (!session || !client || client.disabled || !await opts.authorizeUser({ user: session.user, client })) {
++			ctx.headers?.set("accept", "application/json");
++			return redirectWithAccessDenied(ctx, opts, searchParamsToQuery(query), session?.session.id);
++		}
++	}
+ 	const referenceId = await getConsentReferenceId(opts, {
+ 		user: session?.user,
+ 		session: session?.session,
+@@ -250,6 +270,7 @@ async function consentEndpoint(ctx, opts, authorize) {
+ 		userId: session?.user.id,
+ 		scopes: requestedScopes ?? originalRequestedScopes,
+ 		requestedUserInfoClaims: acceptedUserInfoClaims,
++		requestedIdTokenClaims: acceptedIdTokenClaims,
+ 		createdAt: /* @__PURE__ */ new Date(iat * 1e3),
+ 		updatedAt: /* @__PURE__ */ new Date(iat * 1e3),
+ 		resources: resource.length ? resource : void 0,
+@@ -265,6 +286,7 @@ async function consentEndpoint(ctx, opts, authorize) {
+ 			resources: consent.resources,
+ 			scopes: consent.scopes,
+ 			requestedUserInfoClaims: consent.requestedUserInfoClaims,
++			requestedIdTokenClaims: consent.requestedIdTokenClaims,
+ 			updatedAt: /* @__PURE__ */ new Date(iat * 1e3)
+ 		}
+ 	}) : await ctx.context.adapter.create({
+@@ -276,7 +298,7 @@ async function consentEndpoint(ctx, opts, authorize) {
+ 	});
+ 	if (requestedScopes) query.set("scope", consent.scopes.join(" "));
+ 	if (acceptedClaims !== void 0) {
+-		const claimsRequest = filterClaimsRequestUserInfoClaims(query.get("claims"), acceptedUserInfoClaims);
++		const claimsRequest = filterClaimsRequestUserInfoClaims(query.get("claims"), acceptedUserInfoClaims, acceptedIdTokenClaims);
+ 		if (claimsRequest) query.set("claims", JSON.stringify(claimsRequest));
+ 		else query.delete("claims");
+ 	}
+@@ -1591,7 +1613,7 @@ async function computeOidcHash(token, signingAlg) {
+ * Creates a user id token in code_authorization with scope of 'openid'
+ * and hybrid/implicit (not yet implemented) flows
+ */
+-async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId, authTime, accessToken, extraClaims) {
++async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId, authTime, accessToken, extraClaims, requestedIdTokenClaims) {
+ 	const iat = Math.floor(Date.now() / 1e3);
+ 	const exp = iat + (opts.idTokenExpiresIn ?? 36e3);
+ 	const resolvedSub = await resolveSubjectIdentifier(user.id, client, opts);
+@@ -1608,6 +1630,7 @@ async function createIdToken(ctx, opts, user, client, scopes, nonce, sessionId,
+ 	const emitSid = Boolean(client.enableEndSession || client.backchannelLogoutUri);
+ 	const payload = {
+ 		...ID_TOKEN_SCOPE_CLAIM_GUARDS,
++		...Object.fromEntries(ID_TOKEN_EMAIL_CLAIMS.filter((name) => requestedIdTokenClaims.includes(name)).map((name) => [name, STANDARD_CLAIMS[name].resolve(user)])),
+ 		auth_time: authTimeSec,
+ 		acr: "0",
+ 		...customClaims,
+@@ -1784,7 +1807,7 @@ async function revokeTokensIssuedForAuthorizationCode(ctx, authorizationCodeId)
+ 	await deleteIssuedTokens("oauthRefreshToken");
+ 	await deleteIssuedTokens("oauthAccessToken");
+ }
+-async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims) {
++async function createRefreshToken(ctx, opts, user, referenceId, authorizationCodeId, client, scopes, payload, originalRefresh, authTime, resources, confirmation, requestedUserInfoClaims, requestedIdTokenClaims) {
+ 	const iat = payload.iat ?? Math.floor(Date.now() / 1e3);
+ 	const exp = payload?.exp ?? iat + (opts.refreshTokenExpiresIn ?? 2592e3);
+ 	const token = opts.generateRefreshToken ? await opts.generateRefreshToken() : generateRandomString(32, "A-Z", "a-z");
+@@ -1799,6 +1822,7 @@ async function createRefreshToken(ctx, opts, user, referenceId, authorizationCod
+ 		authTime,
+ 		confirmation,
+ 		requestedUserInfoClaims: requestedUserInfoClaims?.length ? requestedUserInfoClaims : void 0,
++		requestedIdTokenClaims: requestedIdTokenClaims?.length ? requestedIdTokenClaims : void 0,
+ 		scopes,
+ 		resources,
+ 		createdAt: /* @__PURE__ */ new Date(iat * 1e3),
+@@ -2056,6 +2080,10 @@ function replayRefreshTokenRotationResponse(ctx, response) {
+ }
+ async function createUserTokens(ctx, opts, params) {
+ 	const { client, scopes, user, grantType, referenceId, sessionId, nonce, refreshToken: existingRefreshToken, authTime, verificationValue } = params;
++	if (user && opts.authorizeUser && !await opts.authorizeUser({ user, client })) throw new APIError("BAD_REQUEST", {
++		error: "invalid_grant",
++		error_description: "User is not authorized for this client"
++	});
+ 	const iat = Math.floor(Date.now() / 1e3);
+ 	const defaultExp = iat + (user ? opts.accessTokenExpiresIn ?? 3600 : opts.m2mAccessTokenExpiresIn ?? 3600);
+ 	const scopeExp = opts.scopeExpirations ? scopes.map((sc) => opts.scopeExpirations?.[sc] ? toExpJWT(opts.scopeExpirations[sc], iat) : defaultExp).reduce((prev, curr) => {
+@@ -2108,11 +2136,12 @@ async function createUserTokens(ctx, opts, params) {
+ 		refreshToken: existingRefreshToken
+ 	});
+ 	const requestedUserInfoClaims = params.requestedUserInfoClaims ?? existingRefreshToken?.requestedUserInfoClaims ?? [];
++	const requestedIdTokenClaims = params.requestedIdTokenClaims ?? existingRefreshToken?.requestedIdTokenClaims ?? [];
+ 	const earlyRefreshToken = isRefreshToken && user && !isJwtAccessToken ? await createRefreshToken(ctx, opts, user, referenceId, params.authorizationCodeId, client, effectiveScopes, {
+ 		iat,
+ 		exp: refreshTokenExp,
+ 		sid: sessionId
+-	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0;
++	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims, requestedIdTokenClaims) : void 0;
+ 	const accessTokenClaims = isJwtAccessToken ? await resolveAccessTokenClaims({
+ 		ctx,
+ 		opts,
+@@ -2143,8 +2172,8 @@ async function createUserTokens(ctx, opts, params) {
+ 		iat,
+ 		exp: refreshTokenExp,
+ 		sid: sessionId
+-	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims) : void 0]);
+-	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims) : void 0;
++	}, existingRefreshToken, authTime, refreshResources, confirmation, requestedUserInfoClaims, requestedIdTokenClaims) : void 0]);
++	const idToken = isIdToken ? await createIdToken(ctx, opts, user, client, effectiveScopes, nonce, sessionId, authTime, accessToken, additionalIdTokenClaims, requestedIdTokenClaims) : void 0;
+ 	const responseBody = {
+ 		...customFields,
+ 		...params.tokenResponse ?? {},
+@@ -2312,6 +2341,10 @@ async function handleAuthorizationCodeGrant(ctx, opts) {
+ 		error_description: "missing user, user may have been deleted",
+ 		error: "invalid_user"
+ 	});
++	if (opts.authorizeUser && !await opts.authorizeUser({ user, client })) throw new APIError("BAD_REQUEST", {
++		error: "invalid_grant",
++		error_description: "User is not authorized for this client"
++	});
+ 	const session = await ctx.context.adapter.findOne({
+ 		model: "session",
+ 		where: [{
+@@ -2325,6 +2358,7 @@ async function handleAuthorizationCodeGrant(ctx, opts) {
+ 	});
+ 	const authTime = verificationValue.authTime != null ? normalizeTimestampValue(verificationValue.authTime) : resolveSessionAuthTime(session);
+ 	const requestedUserInfoClaims = getRequestedUserInfoClaims(verificationValue.query.claims, getSupportedClaims(opts));
++	const requestedIdTokenClaims = getRequestedIdTokenClaims(verificationValue.query.claims, getSupportedClaims(opts));
+ 	const dpop = await checkDpopProofBeforeConsume(ctx, opts, {
+ 		client,
+ 		scopes,
+@@ -2346,6 +2380,7 @@ async function handleAuthorizationCodeGrant(ctx, opts) {
+ 		verificationValue,
+ 		authorizationCodeId,
+ 		requestedUserInfoClaims,
++		requestedIdTokenClaims,
+ 		resources: effectiveResources,
+ 		originalResources: authorizedResources,
+ 		confirmation: dpop.confirmation
+@@ -6774,6 +6809,10 @@ const schema = {
+ 			type: "string[]",
+ 			required: false
+ 		},
++		requestedIdTokenClaims: {
++			type: "string[]",
++			required: false
++		},
+ 		expiresAt: { type: "date" },
+ 		createdAt: { type: "date" },
+ 		revoked: {
+@@ -6927,6 +6966,10 @@ const schema = {
+ 				type: "string[]",
+ 				required: false
+ 			},
++			requestedIdTokenClaims: {
++				type: "string[]",
++				required: false
++			},
+ 			scopes: {
+ 				type: "string[]",
+ 				required: true
+@@ -8445,6 +8488,7 @@ async function authorizeEndpoint(ctx, opts, settings) {
+ 	if (openidRequested && !isValidOidcClaimsRequest(query.claims)) return handleRedirect(ctx, formatErrorURL(query.redirect_uri, "invalid_request", "claims must be a valid Claims request object", query.state, getIssuer(ctx, opts)));
+ 	if (openidRequested && !canSatisfyEssentialAcrRequest(query.claims, "0")) return handleRedirect(ctx, formatErrorURL(query.redirect_uri, "access_denied", "essential acr requirement cannot be met", query.state, getIssuer(ctx, opts)));
+ 	const requestedUserInfoClaims = getRequestedUserInfoClaims(query.claims, getSupportedClaims(opts));
++	const requestedIdTokenClaims = getRequestedIdTokenClaims(query.claims, getSupportedClaims(opts));
+ 	if (query.resource !== void 0) try {
+ 		await resolveResourcePolicy(ctx, opts, {
+ 			resource: query.resource,
+@@ -8518,6 +8562,7 @@ async function authorizeEndpoint(ctx, opts, settings) {
+ 			return redirectWithPromptCode(ctx, opts, "post_login");
+ 		}
+ 	}
++	if (opts.authorizeUser && !await opts.authorizeUser({ user: session.user, client })) return redirectWithAccessDenied(ctx, opts, query, session.session.id);
+ 	if (promptSet?.has("consent")) return redirectWithPromptCode(ctx, opts, "consent", { sessionId: session.session.id });
+ 	const referenceId = await getConsentReferenceId(opts, {
+ 		user: session.user,
+@@ -8534,7 +8579,7 @@ async function authorizeEndpoint(ctx, opts, settings) {
+ 		resource: requestedResources
+ 	});
+ 	const consent = await findConsent(ctx, client.clientId, session.user.id, referenceId);
+-	if (!consent || !requestedScopes.every((val) => consent.scopes.includes(val)) || !requestedUserInfoClaims.every((claim) => (consent.requestedUserInfoClaims ?? []).includes(claim))) {
++	if (!consent || !requestedScopes.every((val) => consent.scopes.includes(val)) || !requestedUserInfoClaims.every((claim) => (consent.requestedUserInfoClaims ?? []).includes(claim)) || !requestedIdTokenClaims.every((claim) => (consent.requestedIdTokenClaims ?? []).includes(claim))) {
+ 		if (promptNone) return redirectWithPromptNoneError(ctx, opts, query, "consent_required", "End-User consent is required");
+ 		return redirectWithPromptCode(ctx, opts, "consent", { sessionId: session.session.id });
+ 	}
+@@ -8564,6 +8609,11 @@ function serializeAuthorizationQuery(query) {
+ 	return params;
+ }
+ async function redirectWithAuthorizationCode(ctx, opts, verificationValue) {
++	if (opts.authorizeUser) {
++		const client = await getClient(ctx, opts, verificationValue.clientId);
++		const user = await ctx.context.internalAdapter.findUserById(verificationValue.userId);
++		if (!client || client.disabled || !user || !await opts.authorizeUser({ user, client })) return redirectWithAccessDenied(ctx, opts, verificationValue.query, verificationValue.sessionId);
++	}
+ 	const code = generateRandomString(32, "a-z", "A-Z", "0-9");
+ 	const iat = Math.floor(Date.now() / 1e3);
+ 	const exp = iat + (opts.codeExpiresIn ?? 600);
+@@ -8591,6 +8641,13 @@ async function redirectWithAuthorizationCode(ctx, opts, verificationValue) {
+ 	redirectUriWithCode.searchParams.set("iss", getIssuer(ctx, opts));
+ 	return handleRedirect(ctx, redirectUriWithCode.toString());
+ }
++async function redirectWithAccessDenied(ctx, opts, query, sessionId) {
++	const redirectUri = await resolveTrustedRedirectUri(ctx, opts, query.client_id, query.redirect_uri);
++	if (!redirectUri) return handleRedirect(ctx, getErrorURL(ctx, "access_denied", "Access denied"));
++	if (!opts.accessDeniedPage || parsePrompt(query.prompt ?? "").has("none")) return handleRedirect(ctx, formatErrorURL(redirectUri, "access_denied", "User is not authorized for this client", query.state, getIssuer(ctx, opts)));
++	ctx.query = query;
++	return redirectWithPromptCode(ctx, opts, "consent", { page: opts.accessDeniedPage, sessionId });
++}
+ async function redirectWithPromptCode(ctx, opts, type, options) {
+ 	const queryParams = await signParams(ctx, opts, { postLoginClearedForSession: type === "consent" && opts.postLogin ? options?.sessionId : void 0 });
+ 	let path = opts.loginPage;
+diff --git a/dist/oauth-kpy9mh0t.d.mts b/dist/oauth-kpy9mh0t.d.mts
+index 799f7022d3e713501351a1f762e293bf6d6c48c3..c63af59762bd01bca2338363f1432636142d8f74 100644
+--- a/dist/oauth-kpy9mh0t.d.mts
++++ b/dist/oauth-kpy9mh0t.d.mts
+@@ -783,6 +783,8 @@ interface OAuthTokenIssueParams {
+    * UserInfo request contract.
+    */
+   requestedUserInfoClaims?: string[];
++  /** Consented email claim names requested for the ID token. */
++  requestedIdTokenClaims?: string[];
+   /**
+    * Additional JWT access-token claims for this single issuance.
+    *
+@@ -1074,6 +1076,22 @@ interface InitialAccessTokenAuthorization {
+   referenceId?: string;
+ }
+ interface OAuthOptions<Scopes extends readonly Scope[] = InternallySupportedScopes[]> {
++  /**
++   * Server-owned user/client authorization policy. Receives the resolved client
++   * and authenticated user at authorization, consent, code issuance and token
++   * issuance. False denies authorization with access_denied and token grants
++   * with invalid_grant, independently of scopes or existing consent.
++   */
++  authorizeUser?: (input: {
++    user: User & Record<string, unknown>;
++    client: SchemaClient<Scope[]>;
++  }) => Awaitable<boolean>;
++  /**
++   * Optional local page explaining an authorizeUser denial. Receives the signed
++   * OAuth query; return through the consent endpoint with accept: false.
++   * prompt=none requests still return access_denied directly to the client.
++   */
++  accessDeniedPage?: string;
+   /**
+    * Custom schema definitions
+    */
+@@ -2611,6 +2629,8 @@ interface OAuthRefreshToken<Scopes extends readonly Scope[] = InternallySupporte
+    * `claims.userinfo` object. Carried forward on rotation.
+    */
+   requestedUserInfoClaims?: string[];
++  /** Consented email claim names requested for the ID token. */
++  requestedIdTokenClaims?: string[];
+   /**
+    * RFC 7800 `cnf` confirmation that sender-constrains this refresh-token
+    * family (for example DPoP `{ jkt }`). Carried forward on rotation.
+@@ -2631,6 +2651,8 @@ type OAuthConsent<Scopes extends readonly Scope[] = InternallySupportedScopes[]>
+    * `claims.userinfo` object.
+    */
+   requestedUserInfoClaims?: string[];
++  /** Consented email claim names requested for the ID token. */
++  requestedIdTokenClaims?: string[];
+   scopes: Scopes;
+   createdAt: Date;
+   updatedAt: Date;

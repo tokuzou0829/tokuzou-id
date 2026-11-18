@@ -1,0 +1,35 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "tokuzou-oidc",
+  "account_id": "8ae8bee5604e389524b208e9658a9ea3",
+  "main": "@tanstack/react-start/server-entry",
+  "compatibility_date": "2026-11-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "secrets": { "required": ["DATABASE_URL", "BETTER_AUTH_SECRET"] },
+  "vars": {
+    "AUTH_BASE_URL": "http://localhost:3000",
+    "PASSKEY_RP_ID": "localhost",
+    "EMAIL_FROM": "no-reply@id.tokuzou.me",
+    "BOOTSTRAP_ADMIN_EMAIL": "hi@tokuzou.me",
+  },
+  "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["no-reply@id.tokuzou.me"] }],
+  "r2_buckets": [{ "binding": "ICONS", "bucket_name": "tokuzou-oidc-icons-dev" }],
+  "images": { "binding": "IMAGES" },
+  "observability": { "enabled": true, "redact_query_string": true, "traces": { "enabled": true } },
+  "env": {
+    "production": {
+      "routes": [{ "pattern": "id.tokuzou.me", "custom_domain": true }],
+      "vars": {
+        "AUTH_BASE_URL": "https://id.tokuzou.me",
+        "PASSKEY_RP_ID": "id.tokuzou.me",
+        "R2_PUBLIC_URL": "https://pub-89d3b747252946a5b6b3297f842aa46b.r2.dev",
+        "EMAIL_FROM": "no-reply@id.tokuzou.me",
+        "BOOTSTRAP_ADMIN_EMAIL": "hi@tokuzou.me",
+      },
+      "secrets": { "required": ["DATABASE_URL", "BETTER_AUTH_SECRET"] },
+      "send_email": [{ "name": "EMAIL", "allowed_sender_addresses": ["no-reply@id.tokuzou.me"] }],
+      "r2_buckets": [{ "binding": "ICONS", "bucket_name": "tokuzou-id-storage" }],
+      "images": { "binding": "IMAGES" },
+    },
+  },
+}

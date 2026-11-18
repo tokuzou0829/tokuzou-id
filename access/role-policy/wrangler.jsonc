@@ -1,0 +1,29 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "tokuzou-access-role-policy",
+  "account_id": "8ae8bee5604e389524b208e9658a9ea3",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-17",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.01,
+    },
+  },
+  "secrets": {
+    "required": ["SIGNING_PRIVATE_JWK"],
+  },
+  "vars": {
+    "ACCESS_TEAM_DOMAIN": "tokuzou0829.cloudflareaccess.com",
+    "ACCESS_ACCOUNT_ID": "8ae8bee5604e389524b208e9658a9ea3",
+    "ACCESS_IDP_ID": "b0d434e6-d0b7-4429-9b06-d44e1bfd89f1",
+    "PUBLIC_JWK": "{\"kty\":\"RSA\",\"n\":\"uU1Al5_pPOaecy2RTOcX5cu_PzturL2W2JJESexcAiI_H0Fza1ae4cEjFVJzszTzXs1T5uKAWwNPrBdbMYeddWphE1ovddylAqmtMXj4maaw6EZZ6EaPz1nW68S20KtQq1FTDz29kAz-IWwRd-DLzynKi9Gfk3iNjl67Oh0jcNdDJ24FaCyrwoLlKadX4T3zF5ITd8GtxJ_O_XxdzOPaCZyqyo7qQBaQBXz7xjD1vlUDzCr6k-fmDxECmgRIG4dfwW4_9NtDRJ90PyxrAjegUShM-DmiRYPfzWMESdS_A6QmiFFZwQ5IL1B4xOQKxXww2fIOkkraZsdo2qY0kVxAgQ\",\"e\":\"AQAB\",\"kid\":\"8ee2a9cb-efad-4fcc-b3d6-5419a2a3fa10\",\"alg\":\"RS256\",\"use\":\"sig\"}",
+  },
+}

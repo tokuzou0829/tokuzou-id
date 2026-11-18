@@ -1,0 +1,123 @@
+@import 'tailwindcss';
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: 'Inter', 'Noto Sans JP', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--foreground);
+  --color-popover: var(--card);
+  --color-popover-foreground: var(--foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--on-primary);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--on-secondary);
+  --color-muted: var(--surface-container);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--secondary);
+  --color-accent-foreground: var(--on-secondary);
+  --color-destructive: var(--error);
+  --color-border: var(--outline-variant);
+  --color-input: var(--outline-variant);
+  --color-ring: var(--primary);
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+}
+:root {
+  color-scheme: light;
+  --background: #ffffff;
+  --foreground: #171717;
+  --card: #ffffff;
+  --primary: #171717;
+  --on-primary: #ffffff;
+  --secondary: #f0f0f0;
+  --on-secondary: #262626;
+  --surface-container: #f5f5f5;
+  --muted-foreground: #737373;
+  --outline-variant: #e5e5e5;
+  --error: #dc2626;
+  --sidebar: #fafafa;
+}
+.dark {
+  color-scheme: dark;
+  --background: #0a0a0a;
+  --foreground: #f5f5f5;
+  --card: #141414;
+  --primary: #fafafa;
+  --on-primary: #171717;
+  --secondary: #262626;
+  --on-secondary: #e5e5e5;
+  --surface-container: #202020;
+  --muted-foreground: #a3a3a3;
+  --outline-variant: #303030;
+  --error: #f87171;
+  --sidebar: #111111;
+}
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply m-0 bg-background text-foreground font-sans antialiased;
+  }
+  button,
+  a,
+  input,
+  select,
+  textarea {
+    -webkit-tap-highlight-color: transparent;
+  }
+  button,
+  a {
+    touch-action: manipulation;
+  }
+  button:not(:disabled),
+  [role='button'] {
+    cursor: pointer;
+  }
+  ::selection {
+    background: var(--secondary);
+    color: var(--on-secondary);
+  }
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 4px;
+  }
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+  input[type='checkbox'] {
+    accent-color: var(--primary);
+  }
+}
+@layer components {
+  .page-heading {
+    @apply text-2xl font-medium tracking-tight;
+  }
+  .surface {
+    @apply rounded-lg bg-card;
+  }
+  .field {
+    @apply grid gap-2;
+  }
+  .stat-number {
+    @apply text-4xl font-medium tracking-tight;
+    font-variant-numeric: tabular-nums;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

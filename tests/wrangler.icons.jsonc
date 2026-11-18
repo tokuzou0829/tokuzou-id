@@ -1,0 +1,7 @@
+{
+  "name": "tokuzou-oidc-icon-tests",
+  "compatibility_date": "2026-11-16",
+  "compatibility_flags": ["nodejs_compat"],
+  "r2_buckets": [{ "binding": "ICONS", "bucket_name": "isolated-test-icons" }],
+  "images": { "binding": "IMAGES" },
+}

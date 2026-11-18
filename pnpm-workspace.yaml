@@ -1,0 +1,6 @@
+onlyBuiltDependencies:
+  - esbuild
+  - workerd
+
+patchedDependencies:
+  '@better-auth/oauth-provider@1.7.25': patches/@better-auth__oauth-provider@1.7.25.patch

@@ -1,0 +1,124 @@
+import { and, eq, sql } from 'drizzle-orm'
+import { getApplicationCapabilities, type Permission } from '../lib/permissions'
+import type { Database } from './db/database'
+import {
+  applicationOwner,
+  applicationAllowedRole,
+  applicationExposedRole,
+  oauthClient,
+  oauthAccessToken,
+  oauthRefreshToken,
+  oauthConsent,
+  verification,
+  userRole,
+} from './db/schema'
+import { validateRoleIds } from './permissions'
+
+export const getApplicationRolePolicy = async (db: Database, clientId: string) => {
+  const [allowed, exposed] = await Promise.all([
+    db
+      .select()
+      .from(applicationAllowedRole)
+      .where(eq(applicationAllowedRole.clientId, clientId))
+      .orderBy(applicationAllowedRole.roleId),
+    db
+      .select()
+      .from(applicationExposedRole)
+      .where(eq(applicationExposedRole.clientId, clientId))
+      .orderBy(applicationExposedRole.roleId),
+  ])
+  return {
+    allowedRoleIds: allowed.length ? allowed.map((entry) => entry.roleId) : null,
+    exposedRoleIds: exposed.map((entry) => entry.roleId),
+  }
+}
+
+export const canUseApplication = async (db: Database, userId: string, clientId: string) => {
+  const allowed = await db
+    .select({ roleId: applicationAllowedRole.roleId })
+    .from(applicationAllowedRole)
+    .where(eq(applicationAllowedRole.clientId, clientId))
+  if (!allowed.length) return true
+  const assigned = await db
+    .select({ roleId: userRole.roleId })
+    .from(userRole)
+    .where(eq(userRole.userId, userId))
+  return allowed.some((entry) => assigned.some((membership) => membership.roleId === entry.roleId))
+}
+
+export const getApplicationRoleClaims = async (
+  db: Database,
+  userId: string,
+  clientId: string,
+  scopes: readonly string[],
+) => {
+  if (!scopes.includes('openid') || !scopes.includes('roles')) return {}
+  const exposed = await db
+    .select({ roleId: applicationExposedRole.roleId })
+    .from(applicationExposedRole)
+    .where(eq(applicationExposedRole.clientId, clientId))
+    .orderBy(applicationExposedRole.roleId)
+  const assigned = await db
+    .select({ roleId: userRole.roleId })
+    .from(userRole)
+    .where(eq(userRole.userId, userId))
+  return Object.fromEntries<boolean>(
+    exposed.map(({ roleId }) => [
+      `role.${roleId}`,
+      assigned.some((entry) => entry.roleId === roleId),
+    ]),
+  )
+}
+
+// The caller owns the transaction; role locks also serialize deletion of referenced roles.
+export const replaceApplicationRoles = async (
+  db: Database,
+  clientId: string,
+  allowedRoleIds: string[] | null,
+  exposedRoleIds: string[],
+) => {
+  const referenced = [...new Set([...(allowedRoleIds ?? []), ...exposedRoleIds])].sort()
+  if (referenced.length) await validateRoleIds(db, referenced)
+  await db.delete(applicationAllowedRole).where(eq(applicationAllowedRole.clientId, clientId))
+  await db.delete(applicationExposedRole).where(eq(applicationExposedRole.clientId, clientId))
+  if (allowedRoleIds)
+    await db
+      .insert(applicationAllowedRole)
+      .values(allowedRoleIds.map((roleId) => ({ clientId, roleId })))
+  if (exposedRoleIds.length)
+    await db
+      .insert(applicationExposedRole)
+      .values(exposedRoleIds.map((roleId) => ({ clientId, roleId })))
+}
+
+export const revokeApplicationGrants = async (db: Database, clientId: string) => {
+  await db.delete(oauthAccessToken).where(eq(oauthAccessToken.clientId, clientId))
+  await db.delete(oauthRefreshToken).where(eq(oauthRefreshToken.clientId, clientId))
+  await db.delete(oauthConsent).where(eq(oauthConsent.clientId, clientId))
+  // Other verification rows contain non-JSON OTPs. CASE guards the JSON cast.
+  await db.delete(verification).where(sql`case
+    when ${verification.value} like '{"type":"authorization_code",%'
+    then ${verification.value}::jsonb #>> '{query,client_id}'
+    end = ${clientId}`)
+}
+
+export const getApplicationAccess = async (
+  db: Database,
+  permissions: readonly Permission[],
+  userId: string,
+  clientId: string,
+) => {
+  const capabilities = getApplicationCapabilities(permissions)
+  if (!capabilities.access) return { read: false, manage: false }
+  const [client] = await db
+    .select({ createdBy: applicationOwner.createdBy })
+    .from(oauthClient)
+    .leftJoin(applicationOwner, eq(applicationOwner.clientId, oauthClient.clientId))
+    .where(and(eq(oauthClient.clientId, clientId), eq(oauthClient.referenceId, 'default')))
+    .limit(1)
+  const own = capabilities.create && client?.createdBy === userId
+  return {
+    read: !!client && (capabilities.readAll || own),
+    manage: !!client && (capabilities.manageAll || own),
+  }
+}
