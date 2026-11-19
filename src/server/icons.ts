@@ -6,17 +6,41 @@ import type { Config } from './config'
 
 export type IconBindings = Pick<Env, 'ICONS' | 'IMAGES'>
 type IconChange = { file?: File; remove: boolean }
-type IconResource = { kind: 'avatars' | 'applications'; id: string }
+type ImageResource = { kind: 'avatars' | 'applications' | 'banners'; id: string }
+const imageKeyPattern = /^(avatars|applications|banners)\/[a-f0-9]{32}\/[a-f0-9-]{36}\.jpg$/
 const ImageInfoSchema = z.object({
   format: z.enum(ICON_INPUT_TYPES),
   width: z.number().int().positive().max(16_384),
   height: z.number().int().positive().max(16_384),
 })
 
-export const readIconMutation = async <T extends z.ZodType>(request: Request, schema: T) => {
+const readChange = (form: FormData, key: 'icon' | 'banner'): IconChange => {
+  const removeKey = key === 'icon' ? 'removeIcon' : 'removeBanner'
+  const file = form.has(key) ? z.instanceof(File).parse(form.get(key)) : undefined
+  const remove = form.has(removeKey)
+  if (remove) z.literal('true').parse(form.get(removeKey))
+  if (file && (remove || file.size === 0)) throw new HttpError(400, '画像を選び直してください。')
+  if (file && file.size > MAX_ICON_BYTES)
+    throw new HttpError(413, '画像は10MB以内で選んでください。')
+  return { file, remove }
+}
+
+export const readImageMutation = async <T extends z.ZodType>(
+  request: Request,
+  schema: T,
+  target: 'account' | 'application' = 'account',
+) => {
+  const unchanged: IconChange = { remove: false }
   if (!request.headers.get('content-type')?.startsWith('multipart/form-data'))
-    return { data: schema.parse(await readJson(request)), icon: { remove: false } as IconChange }
-  const bytes = await readBytes(request, MAX_ICON_BYTES + 16_384)
+    return { data: schema.parse(await readJson(request)), icon: unchanged, banner: unchanged }
+  const allowed =
+    target === 'application'
+      ? ['data', 'icon', 'removeIcon', 'banner', 'removeBanner']
+      : ['data', 'icon', 'removeIcon']
+  const bytes = await readBytes(
+    request,
+    MAX_ICON_BYTES * (target === 'application' ? 2 : 1) + 32_768,
+  )
   const form = await new Response(bytes, {
     headers: { 'Content-Type': request.headers.get('content-type')! },
   })
@@ -25,7 +49,7 @@ export const readIconMutation = async <T extends z.ZodType>(request: Request, sc
       throw new HttpError(400, 'アップロード内容を確認してください。')
     })
   for (const key of form.keys())
-    if (!['data', 'icon', 'removeIcon'].includes(key) || form.getAll(key).length !== 1)
+    if (!allowed.includes(key) || form.getAll(key).length !== 1)
       throw new HttpError(400, 'アップロード内容を確認してください。')
   const value = z.string().max(16_384).parse(form.get('data'))
   const parsed: unknown = (() => {
@@ -35,17 +59,22 @@ export const readIconMutation = async <T extends z.ZodType>(request: Request, sc
       throw new HttpError(400, '入力内容を確認してください。')
     }
   })()
-  const file = form.has('icon') ? z.instanceof(File).parse(form.get('icon')) : undefined
-  const remove = form.has('removeIcon')
-    ? z.literal('true').parse(form.get('removeIcon')) === 'true'
-    : false
-  if (file && (remove || file.size === 0)) throw new HttpError(400, '画像を選び直してください。')
-  if (file && file.size > MAX_ICON_BYTES)
-    throw new HttpError(413, '画像は10MB以内で選んでください。')
-  return { data: schema.parse(parsed), icon: { file, remove } }
+  return {
+    data: schema.parse(parsed),
+    icon: readChange(form, 'icon'),
+    banner: readChange(form, 'banner'),
+  }
 }
 
-const normalizeIcon = async (bindings: IconBindings, file: File) => {
+const prepareImage = async (
+  bindings: IconBindings | undefined,
+  change: IconChange | undefined,
+  width: number,
+  height: number,
+) => {
+  if (!change?.file) return change?.remove ? null : undefined
+  if (!bindings) throw new HttpError(503, '画像ストレージの設定が必要です。')
+  const file = change.file
   const metadata = await bindings.IMAGES.info(file.stream()).catch(() => {
     throw new HttpError(400, '画像を読み込めませんでした。別の画像を選んでください。')
   })
@@ -53,7 +82,7 @@ const normalizeIcon = async (bindings: IconBindings, file: File) => {
   if (!info.success || info.data.width * info.data.height > 100_000_000)
     throw new HttpError(400, 'JPEG・PNG・WebP・GIF・AVIFの画像を選んでください。')
   const result = await bindings.IMAGES.input(file.stream())
-    .transform({ width: ICON_SIZE, height: ICON_SIZE, fit: 'cover', gravity: 'center' })
+    .transform({ width, height, fit: 'cover', gravity: 'center' })
     .output({ format: 'image/jpeg', quality: 90, background: '#ffffff', anim: false })
     .catch(() => {
       throw new HttpError(400, '画像を変換できませんでした。別の画像を選んでください。')
@@ -61,7 +90,7 @@ const normalizeIcon = async (bindings: IconBindings, file: File) => {
   return result.response().arrayBuffer()
 }
 
-const prefixFor = async (resource: IconResource) =>
+const prefixFor = async (resource: ImageResource) =>
   `${resource.kind}/${(await hashToken(resource.id)).slice(0, 32)}/`
 const objectKey = (
   url: string,
@@ -76,28 +105,23 @@ const objectKey = (
     const base = new URL(`${value}/`)
     if (parsed.origin !== base.origin || !parsed.pathname.startsWith(base.pathname)) continue
     const key = parsed.pathname.slice(base.pathname.length)
-    if (
-      key.startsWith(prefix) &&
-      /^(avatars|applications)\/[a-f0-9]{32}\/[a-f0-9-]{36}\.jpg$/.test(key)
-    )
-      return key
+    if (key.startsWith(prefix) && imageKeyPattern.test(key)) return key
   }
   return null
 }
 
 // R2 writes are compensated when the database transaction fails. Old versions
 // are removed only after the new database pointer has committed.
-export const withIconMutation = async <T>(
+export const withImageMutations = async <T>(
   bindings: IconBindings | undefined,
   config: Pick<Config, 'AUTH_BASE_URL' | 'R2_PUBLIC_URL'>,
-  change: IconChange,
+  changes: { icon?: IconChange; banner?: IconChange },
   operation: (
-    write: (resource: IconResource, previous: string | null) => Promise<string | null | undefined>,
+    write: (resource: ImageResource, previous: string | null) => Promise<string | null | undefined>,
   ) => Promise<T>,
 ) => {
-  if (!change.file && !change.remove) return operation(async () => undefined)
-  if (change.file && !bindings) throw new HttpError(503, '画像ストレージの設定が必要です。')
-  const image = change.file && bindings ? await normalizeIcon(bindings, change.file) : null
+  const icon = await prepareImage(bindings, changes.icon, ICON_SIZE, ICON_SIZE)
+  const banner = await prepareImage(bindings, changes.banner, 1200, 600)
   const written: string[] = []
   const obsolete: string[] = []
   const cleanup = async (keys: string[]) => {
@@ -108,6 +132,8 @@ export const withIconMutation = async <T>(
   }
   try {
     const result = await operation(async (resource, previous) => {
+      const image = resource.kind === 'banners' ? banner : icon
+      if (image === undefined) return undefined
       const prefix = await prefixFor(resource)
       const oldKey = previous ? objectKey(previous, config, prefix) : null
       if (oldKey && !bindings) throw new HttpError(503, '画像ストレージの設定が必要です。')
@@ -131,8 +157,7 @@ export const withIconMutation = async <T>(
 export const serveIcon = async (request: Request, bindings?: IconBindings) => {
   const path = new URL(request.url).pathname
   const key = path.slice('/api/icons/'.length)
-  if (!/^(avatars|applications)\/[a-f0-9]{32}\/[a-f0-9-]{36}\.jpg$/.test(key))
-    throw new HttpError(404, '画像が見つかりません。')
+  if (!imageKeyPattern.test(key)) throw new HttpError(404, '画像が見つかりません。')
   if (!bindings) throw new HttpError(503, '画像ストレージの設定が必要です。')
   const { object, body } =
     request.method === 'HEAD'

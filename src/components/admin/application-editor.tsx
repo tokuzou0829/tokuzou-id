@@ -8,11 +8,12 @@ import type { ManagementData } from '@/lib/contracts'
 import { getApplicationCapabilities } from '@/lib/permissions'
 import { useViewer } from '../app-shell'
 import { Notice, PageHeader, PendingIcon } from '../common'
-import { IconPicker } from '../icon-picker'
+import { ApplicationArtworkEditor } from './application-artwork-editor'
 import { Button } from '../ui/button'
 import { Input } from '../ui/input'
 import { Label } from '../ui/label'
 import { Textarea } from '../ui/textarea'
+import { Switch } from '../ui/switch'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../ui/select'
 import { ManagementContent, useManagementAction } from './shared'
 import { RolePicker } from './role-picker'
@@ -82,6 +83,10 @@ const ApplicationForm = ({
   const mutation = useManagementAction()
   const [name, setName] = useState(client?.name ?? '')
   const [icon, setIcon] = useState<File | null | undefined>(undefined)
+  const [banner, setBanner] = useState<File | null | undefined>(undefined)
+  const [description, setDescription] = useState(client?.description ?? '')
+  const [publicUrl, setPublicUrl] = useState(client?.publicUrl ?? '')
+  const [discoverable, setDiscoverable] = useState(client?.discoverable ?? false)
   const [type, setType] = useState<'confidential' | 'public'>(
     client?.tokenEndpointAuthMethod === 'none' ? 'public' : 'confidential',
   )
@@ -96,6 +101,9 @@ const ApplicationForm = ({
     event.preventDefault()
     const input = {
       name,
+      description: description.trim() || null,
+      publicUrl: publicUrl.trim() || null,
+      discoverable,
       redirectUris: uriLines(uris),
       postLogoutRedirectUris: uriLines(logoutUris),
       allowedRoleIds,
@@ -108,15 +116,17 @@ const ApplicationForm = ({
           iconMutationBody(
             { ...input, id: client.clientId, disabled: client.disabled ?? false },
             icon,
+            banner,
           ),
         )
         setIcon(undefined)
+        setBanner(undefined)
       } else {
         setSecret(
           await api(
             '/admin/client',
             ClientCredentialsSchema,
-            iconMutationBody({ ...input, type }, icon),
+            iconMutationBody({ ...input, type }, icon, banner),
           ),
         )
       }
@@ -150,22 +160,61 @@ const ApplicationForm = ({
       }}
       className="surface grid gap-6 p-5 sm:p-8"
     >
-      <IconPicker
-        label="アプリのアイコン"
-        current={client?.icon ?? null}
-        value={icon}
-        onChange={setIcon}
-        disabled={mutation.pending}
-      />
-      <div className="field">
-        <Label htmlFor="app-name">アプリ名</Label>
-        <Input
-          id="app-name"
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          maxLength={100}
-          placeholder="マイアプリ"
-          required
+      <div className="grid items-start gap-6 md:grid-cols-[minmax(0,0.95fr)_minmax(0,1fr)] sm:gap-8">
+        <ApplicationArtworkEditor
+          icon={{ current: client?.icon, value: icon, onChange: setIcon }}
+          banner={{ current: client?.banner, value: banner, onChange: setBanner }}
+          disabled={mutation.pending}
+        />
+        <div className="grid min-w-0 gap-5">
+          <div className="field">
+            <Label htmlFor="app-name">アプリ名</Label>
+            <Input
+              id="app-name"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={100}
+              placeholder="マイアプリ"
+              required
+            />
+          </div>
+          <div className="field">
+            <Label htmlFor="app-description">説明（任意）</Label>
+            <Textarea
+              id="app-description"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              maxLength={500}
+              rows={3}
+            />
+          </div>
+          <div className="field">
+            <Label htmlFor="app-public-url">公開URL（任意）</Label>
+            <Input
+              id="app-public-url"
+              type="url"
+              value={publicUrl}
+              onChange={(e) => setPublicUrl(e.target.value)}
+              maxLength={2048}
+              placeholder="https://app.example.com/"
+            />
+            <p className="text-xs text-muted-foreground">利用者がアプリを開くためのURLです。</p>
+          </div>
+        </div>
+      </div>
+      <div className="flex items-center justify-between gap-4 rounded-lg bg-muted p-4">
+        <div className="field">
+          <Label htmlFor="app-discoverable">みつけるで公開</Label>
+          <p id="discover-hint" className="text-xs leading-relaxed text-muted-foreground">
+            このアプリを利用できるユーザーの「みつける」に表示します。
+          </p>
+        </div>
+        <Switch
+          id="app-discoverable"
+          checked={discoverable}
+          onCheckedChange={setDiscoverable}
+          aria-describedby="discover-hint"
+          disabled={mutation.pending}
         />
       </div>
       <div className="field">

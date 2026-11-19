@@ -4,7 +4,7 @@ import { getPlatformProxy, type PlatformProxy } from 'wrangler'
 import { eq } from 'drizzle-orm'
 import { createTestDatabase, testConfig, setTestRoles } from './database'
 import { handleApi } from '../src/server/api'
-import { withIconMutation, type IconBindings } from '../src/server/icons'
+import { withImageMutations, type IconBindings } from '../src/server/icons'
 import { iconMutationBody, MAX_ICON_BYTES } from '../src/lib/icons'
 import { identityFlow, oauthClient, passkey, session, user } from '../src/server/db/schema'
 
@@ -188,58 +188,81 @@ it('saves a registration avatar only after the passkey and final registration ch
   expect(await database.db.select().from(session)).toHaveLength(0)
 })
 
-it('uses application management permissions for icons and removes the object when deleting an application', async () => {
-  await promote()
-  const created = await call(
-    '/api/admin/client',
-    iconMutationBody(
-      { name: 'App', type: 'public', redirectUris: ['https://app.example.test/callback'] },
-      file(),
-    ),
-  )
-  expect(created.status, await created.clone().text()).toBe(201)
-  const { clientId } = (await created.json()) as { clientId: string }
-  const app = (await database.db.select().from(oauthClient))[0]!
-  const update = {
-    id: clientId,
-    name: 'Changed',
-    disabled: false,
-    redirectUris: app.redirectUris,
-    postLogoutRedirectUris: [],
-  }
-  const publicClient = await call(`/api/auth/oauth2/public-client?client_id=${clientId}`)
-  expect(await publicClient.json()).toMatchObject({ logo_uri: app.icon })
-  await database.db.insert(user).values({
-    id: 'other',
-    name: 'Other',
-    email: 'other@example.test',
-    role: 'user',
-    emailVerified: true,
-    onboardingComplete: true,
-  })
-  await setTestRoles(database.db, ['user'], 'other')
-  await database.db.update(session).set({ userId: 'other' })
-  expect((await call('/api/admin/client/update', iconMutationBody(update, file()))).status).toBe(
-    403,
-  )
-  expect((await platform.env.ICONS.list()).objects).toHaveLength(1)
-  const admin = (await database.db.select().from(user).where(eq(user.role, 'admin')))[0]!
-  await database.db.update(session).set({ userId: admin.id })
-  expect(
-    (
-      await call('/api/auth/oauth2/update-client', {
-        client_id: clientId,
-        update: { logo_uri: 'https://foreign.example/icon' },
-      })
-    ).status,
-  ).toBe(403)
-  expect((await call('/api/admin/client/update', iconMutationBody(update, file()))).status).toBe(
-    200,
-  )
-  expect(await platform.env.ICONS.head(key(app.icon!))).toBeNull()
-  expect((await call('/api/admin/client/delete', { id: clientId })).status).toBe(200)
-  expect((await platform.env.ICONS.list()).objects).toHaveLength(0)
-})
+it.each(['/api/admin/client/delete', '/api/auth/oauth2/delete-client'])(
+  'protects application images and removes their objects on replacement and deletion via %s',
+  async (deletePath) => {
+    await promote()
+    const created = await call(
+      '/api/admin/client',
+      iconMutationBody(
+        { name: 'App', type: 'public', redirectUris: ['https://app.example.test/callback'] },
+        file(),
+        file(),
+      ),
+    )
+    expect(created.status, await created.clone().text()).toBe(201)
+    const { clientId } = (await created.json()) as { clientId: string }
+    const app = (await database.db.select().from(oauthClient))[0]!
+    const update = {
+      id: clientId,
+      name: 'Changed',
+      disabled: false,
+      redirectUris: app.redirectUris,
+      postLogoutRedirectUris: [],
+    }
+    const publicClient = await call(`/api/auth/oauth2/public-client?client_id=${clientId}`)
+    expect(await publicClient.json()).toMatchObject({ logo_uri: app.icon })
+    const profile = async () =>
+      (await (await call(`/api/application/profile?client_id=${clientId}`)).json()) as {
+        banner: string
+      }
+    const originalBanner = (await profile()).banner
+    expect(originalBanner).toContain('/banners/')
+    await database.db.insert(user).values({
+      id: 'other',
+      name: 'Other',
+      email: 'other@example.test',
+      role: 'user',
+      emailVerified: true,
+      onboardingComplete: true,
+    })
+    await setTestRoles(database.db, ['user'], 'other')
+    await database.db.update(session).set({ userId: 'other' })
+    expect(
+      (await call('/api/admin/client/update', iconMutationBody(update, undefined, file()))).status,
+    ).toBe(403)
+    expect((await platform.env.ICONS.list()).objects).toHaveLength(2)
+    const admin = (await database.db.select().from(user).where(eq(user.role, 'admin')))[0]!
+    await database.db.update(session).set({ userId: admin.id })
+    expect(
+      (
+        await call('/api/auth/oauth2/update-client', {
+          client_id: clientId,
+          update: { logo_uri: 'https://foreign.example/icon' },
+        })
+      ).status,
+    ).toBe(403)
+    expect((await call('/api/admin/client/update', iconMutationBody(update, file()))).status).toBe(
+      200,
+    )
+    expect(await platform.env.ICONS.head(key(app.icon!))).toBeNull()
+    expect((await profile()).banner).toBe(originalBanner)
+    expect(
+      (await call('/api/admin/client/update', iconMutationBody(update, undefined, file()))).status,
+    ).toBe(200)
+    expect(await platform.env.ICONS.head(key(originalBanner))).toBeNull()
+    expect((await platform.env.ICONS.list()).objects).toHaveLength(2)
+    expect(
+      (
+        await call(
+          deletePath,
+          deletePath === '/api/admin/client/delete' ? { id: clientId } : { client_id: clientId },
+        )
+      ).ok,
+    ).toBe(true)
+    expect((await platform.env.ICONS.list()).objects).toHaveLength(0)
+  },
+)
 
 it('compensates failed database writes without removing the previous icon or another resource icon', async () => {
   await promote()
@@ -247,14 +270,19 @@ it('compensates failed database writes without removing the previous icon or ano
   const previous = (await avatar())!
   const account = (await database.db.select().from(user))[0]!
   await expect(
-    withIconMutation(platform.env, testConfig, { file: file(), remove: false }, async (write) => {
-      await write({ kind: 'avatars', id: account.id }, previous)
-      throw new Error('transaction failed')
-    }),
+    withImageMutations(
+      platform.env,
+      testConfig,
+      { icon: { file: file(), remove: false } },
+      async (write) => {
+        await write({ kind: 'avatars', id: account.id }, previous)
+        throw new Error('transaction failed')
+      },
+    ),
   ).rejects.toThrow('transaction failed')
   expect(await platform.env.ICONS.head(key(previous))).not.toBeNull()
   expect((await platform.env.ICONS.list()).objects).toHaveLength(1)
-  await withIconMutation(platform.env, testConfig, { remove: true }, (write) =>
+  await withImageMutations(platform.env, testConfig, { icon: { remove: true } }, (write) =>
     write({ kind: 'avatars', id: 'another-user' }, previous),
   )
   expect(await platform.env.ICONS.head(key(previous))).not.toBeNull()

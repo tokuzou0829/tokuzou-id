@@ -26,6 +26,7 @@ export const createAuth = (
   config: Config,
   sendMail: Mailer,
   flow: typeof schema.identityFlow.$inferSelect | null = null,
+  prepareApplicationDeletion?: (clientId: string) => Promise<void>,
 ) =>
   betterAuth({
     appName: 'Tokuzou ID',
@@ -255,6 +256,7 @@ export const createAuth = (
           if (action === 'list') return capabilities.readAll
           if (action === 'configure-client-credentials-scopes' || !clientId) return false
           const access = await getApplicationAccess(db, permissions, account.id, clientId)
+          if (action === 'delete' && access.manage) await prepareApplicationDeletion?.(clientId)
           return action === 'read' ? access.read : access.manage
         },
         postLogin: {

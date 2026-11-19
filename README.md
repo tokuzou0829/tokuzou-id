@@ -11,7 +11,7 @@ TanStack Start / Cloudflare Workers 上で動く、管理画面付きの OpenID 
 - Confidential / Public クライアントの作成・編集・停止・削除、client secret の再発行。
 - Authorization Code + PKCE S256、ID token、UserInfo、更新トークンのローテーション、失効・イントロスペクション、RP-initiated logout。
 - プロフィール、複数パスキー、セッション、アプリへの同意の管理。本人と権限を持つ管理担当者によるアカウント削除。
-- R2 に保存するプロフィール画像とアプリのアイコン。中央でクロップした512×512の JPEG に統一。
+- R2 に保存するプロフィール画像・アプリアイコン（512×512）とアプリのバナー（1200×600）。
 - パスキー登録時は認証器名を自動設定。登録後の名前変更も可能。
 - カスタムロールの作成とアカウントへの複数ロールの割り当て。各ロールの権限を合算。日本語、ライト / ダーク、モバイル表示、キーボード操作。
 
@@ -74,7 +74,7 @@ pnpm exec wrangler r2 bucket dev-url get tokuzou-id-storage
 pnpm exec wrangler r2 bucket cors set tokuzou-id-storage --file r2-cors.jsonc
 ```
 
-`ICONS` は `tokuzou-id-storage`、`IMAGES` は画像変換用の binding です。取得した R2 の公開 URL を `env.production.vars.R2_PUBLIC_URL` に設定します。保存する画像 URL は `{R2_PUBLIC_URL}/avatars/...jpg` または `{R2_PUBLIC_URL}/applications/...jpg` です。本番の設定は `https://pub-89d3b747252946a5b6b3297f842aa46b.r2.dev` です。[R2 の公開 URL](https://developers.cloudflare.com/r2/buckets/public-buckets/) はレート制限付きの開発向けエンドポイントです。Images の利用設定は [Images binding](https://developers.cloudflare.com/images/optimization/binding/) を参照してください。
+`ICONS` は `tokuzou-id-storage`、`IMAGES` は画像変換用の binding です。取得した R2 の公開 URL を `env.production.vars.R2_PUBLIC_URL` に設定します。画像は公開 URL の `avatars/`、`applications/`、`banners/` 以下に保存します。本番の設定は `https://pub-89d3b747252946a5b6b3297f842aa46b.r2.dev` です。[R2 の公開 URL](https://developers.cloudflare.com/r2/buckets/public-buckets/) はレート制限付きの開発向けエンドポイントです。Images の利用設定は [Images binding](https://developers.cloudflare.com/images/optimization/binding/) を参照してください。
 
 5. 本番 Neon のスキーマを、接続先を確認したうえで `pnpm db:push` で初期適用します。`.env` を一時的に本番用にする場合は、完了後に開発ブランチへ戻してください。
 6. ビルドとパッケージを検証し、配備します。
@@ -196,11 +196,19 @@ Cloudflare Access では、IdP の要求スコープに `roles` を追加し、�
 - アプリ停止・ユーザー停止・連携解除は関連する保存済み OAuth トークンも失効させます。署名済み ID token 自体は検証先で有効期限まで検証可能です。
 - 署名鍵は PostgreSQL に暗号化して保存し、30日間隔でローテーションします。Cookie キャッシュは無効にし、停止や失効を DB で確認します。
 
-## アイコン
+## アプリの紹介と「みつける」
+
+アプリの追加・編集画面で説明、公開URL、バナー画像を登録できます。公開URLには利用者が開くページの HTTP または HTTPS の URL を指定します。認可画面には登録した紹介情報を表示します。
+
+「みつけるで公開」をオンにすると、ログイン後の「みつける」に掲載されます。初期状態はオフです。停止中のアプリは非表示になり、利用ロールを指定したアプリは対象のユーザーだけが一覧で見つけられます。
+
+既存環境への配備前に、対象 DB に `pnpm db:push` で `identity_application_profile` テーブルを追加してください。既存アプリは個別に公開を有効にできます。
+
+## アイコンとバナー画像
 
 初回登録のプロフィール画面と「アカウント → プロフィール」からプロフィール画像を設定できます。アプリの追加・編集画面でもアイコンを設定できます。本人のプロフィールと、編集権限を持つアプリだけ変更できます。画像の選択後にフォームを保存すると反映されます。R2 は GET / HEAD のみをすべてのオリジンに許可し、アップロードと削除は Worker の認証済み API から行います。
 
-JPEG・PNG・WebP・GIF・AVIF の10MB以内の画像を受け付けます。サーバーで画像を検証し、Cloudflare Images binding で中央を正方形にクロップして512×512・品質90の静止 JPEG に変換します。アップロードされた原本は保存せず、変換後の画像だけを R2 に保存します。プロフィール画像は OIDC の `profile` スコープを許可した接続先の UserInfo に `picture` として返します。アプリアイコンは一覧・連携アプリ・OAuth 同意画面に表示します。
+JPEG・PNG・WebP・GIF・AVIF の10MB以内の画像を受け付けます。サーバーで画像を検証し、Cloudflare Images binding で中央を切り抜き、アイコンは512×512、バナーは1200×600の静止 JPEG に変換します。アップロードされた原本は保存せず、変換後の画像だけを R2 に保存します。プロフィール画像は OIDC の `profile` スコープを許可した接続先の UserInfo に `picture` として返します。アプリアイコンは一覧・連携アプリ・OAuth 同意画面に表示します。
 
 R2 のキーはリソースごとのハッシュとランダムなバージョン ID で作成します。画像 URL はログインなしで取得できるため、公開できる画像を使用してください。本番では R2 の公開 URL から直接配信し、JPEG の Content-Type と1時間の Cache-Control をオブジェクトに設定します。`R2_PUBLIC_URL` がないローカル開発では `/api/icons/*` から配信し、nosniff と ETag にも対応します。差し替え・削除は DB 更新の確定後に旧オブジェクトを削除し、DB 更新が失敗した場合は新オブジェクトを削除します。既にブラウザーなどに保存された画像キャッシュは最大1時間残る場合があります。
 

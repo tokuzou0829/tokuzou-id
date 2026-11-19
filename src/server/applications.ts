@@ -1,8 +1,9 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, exists, isNull, notExists, or, sql } from 'drizzle-orm'
 import { getApplicationCapabilities, type Permission } from '../lib/permissions'
 import type { Database } from './db/database'
 import {
   applicationOwner,
+  applicationProfile,
   applicationAllowedRole,
   applicationExposedRole,
   oauthClient,
@@ -33,18 +34,50 @@ export const getApplicationRolePolicy = async (db: Database, clientId: string) =
   }
 }
 
-export const canUseApplication = async (db: Database, userId: string, clientId: string) => {
-  const allowed = await db
-    .select({ roleId: applicationAllowedRole.roleId })
-    .from(applicationAllowedRole)
-    .where(eq(applicationAllowedRole.clientId, clientId))
-  if (!allowed.length) return true
-  const assigned = await db
-    .select({ roleId: userRole.roleId })
-    .from(userRole)
-    .where(eq(userRole.userId, userId))
-  return allowed.some((entry) => assigned.some((membership) => membership.roleId === entry.roleId))
+const applicationRoleCondition = (db: Database, userId: string) => {
+  const forClient = eq(applicationAllowedRole.clientId, oauthClient.clientId)
+  return or(
+    notExists(db.select().from(applicationAllowedRole).where(forClient)),
+    exists(
+      db
+        .select()
+        .from(applicationAllowedRole)
+        .innerJoin(userRole, eq(userRole.roleId, applicationAllowedRole.roleId))
+        .where(and(forClient, eq(userRole.userId, userId))),
+    ),
+  )
 }
+
+export const canUseApplication = async (db: Database, userId: string, clientId: string) => {
+  const [client] = await db
+    .select({ id: oauthClient.clientId })
+    .from(oauthClient)
+    .where(and(eq(oauthClient.clientId, clientId), applicationRoleCondition(db, userId)))
+  return !!client
+}
+
+export const getApplicationProfiles = (db: Database, userId: string, clientId?: string) =>
+  db
+    .select({
+      clientId: oauthClient.clientId,
+      name: oauthClient.name,
+      icon: oauthClient.icon,
+      publicUrl: oauthClient.uri,
+      description: applicationProfile.description,
+      banner: applicationProfile.banner,
+    })
+    .from(oauthClient)
+    .leftJoin(applicationProfile, eq(applicationProfile.clientId, oauthClient.clientId))
+    .where(
+      and(
+        or(eq(oauthClient.disabled, false), isNull(oauthClient.disabled)),
+        applicationRoleCondition(db, userId),
+        clientId === undefined
+          ? and(eq(oauthClient.referenceId, 'default'), eq(applicationProfile.discoverable, true))
+          : eq(oauthClient.clientId, clientId),
+      ),
+    )
+    .orderBy(oauthClient.name, oauthClient.clientId)
 
 export const getApplicationRoleClaims = async (
   db: Database,

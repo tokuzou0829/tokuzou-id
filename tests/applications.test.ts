@@ -4,6 +4,7 @@ import { createTestDatabase, testConfig, setTestRoles } from './database'
 import { handleApi } from '../src/server/api'
 import {
   applicationOwner,
+  applicationProfile,
   identitySettings,
   oauthClient,
   role,
@@ -189,6 +190,48 @@ it('permits global read-only access without creation, mutation, or secret disclo
       })
     ).status,
   ).toBe(401)
+})
+
+it('lists only published, active applications the viewer can use and preserves private consent profiles', async () => {
+  const { clientId } = await create('Directory')
+  const profilePath = `/api/application/profile?client_id=${clientId}`
+  const discover = async () => (await call('/api/discover')).json()
+  const input = {
+    id: clientId,
+    name: 'Directory',
+    disabled: false,
+    redirectUris: ['https://app.example.test/callback'],
+  }
+  const save = (fields: Record<string, unknown>) =>
+    call('/api/admin/client/update', { ...input, ...fields })
+  // Existing clients may predate profile rows.
+  await database.db.delete(applicationProfile).where(eq(applicationProfile.clientId, clientId))
+  expect(await discover()).toEqual([])
+  expect(await (await call(profilePath)).json()).toMatchObject({ name: 'Directory', banner: null })
+  for (const publicUrl of ['about:blank', 'https://person@example.test', 'invalid'])
+    expect((await save({ publicUrl })).status).toBe(400)
+  const fields = { description: 'Study planner', publicUrl: 'https://app.example.test/start' }
+  const profile = { clientId, ...fields, name: 'Directory', icon: null, banner: null }
+  expect((await save({ ...fields, discoverable: true })).status).toBe(200)
+  expect(await discover()).toEqual([profile])
+  expect((await save({ disabled: true })).status).toBe(200)
+  expect(await discover()).toEqual([])
+  expect((await call(profilePath)).status).toBe(404)
+  expect((await save({})).status).toBe(200)
+  expect(await discover()).toEqual([profile])
+  expect((await save({ discoverable: false })).status).toBe(200)
+  expect(await discover()).toEqual([])
+  expect(await (await call(profilePath)).json()).toEqual(profile)
+  expect((await save({ allowedRoleIds: ['user', 'reader'], discoverable: true })).status).toBe(200)
+  expect(await discover()).toEqual([])
+  expect((await call(profilePath)).status).toBe(404)
+  await actAs('member', 'user')
+  expect((await call('/api/admin/overview')).status).toBe(403)
+  expect(await discover()).toEqual([profile])
+  await database.db.update(session).set({ assurance: 'setup' })
+  expect((await call('/api/discover')).status).toBe(403)
+  cookies.clear()
+  expect((await call('/api/discover')).status).toBe(401)
 })
 
 it('allows global managers to manage other creators while keeping creation a separate permission', async () => {

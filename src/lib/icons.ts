@@ -8,11 +8,17 @@ export const ICON_INPUT_TYPES = [
   'image/avif',
 ] as const
 
-export const iconMutationBody = (data: unknown, file: File | null | undefined) => {
-  if (file === undefined) return data
+export const iconMutationBody = (
+  data: unknown,
+  file: File | null | undefined,
+  banner?: File | null,
+) => {
+  if (file === undefined && banner === undefined) return data
   const form = new FormData()
   form.set('data', JSON.stringify(data))
   if (file === null) form.set('removeIcon', 'true')
-  else form.set('icon', file)
+  else if (file) form.set('icon', file)
+  if (banner === null) form.set('removeBanner', 'true')
+  else if (banner) form.set('banner', banner)
   return form
 }

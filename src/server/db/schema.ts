@@ -26,6 +26,7 @@ export {
 } from './auth-schema'
 import {
   pgTable,
+  boolean,
   text,
   timestamp,
   integer,
@@ -52,6 +53,15 @@ export const role = pgTable('identity_role', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   permissions: text('permissions').array().notNull().default([]),
+})
+
+export const applicationProfile = pgTable('identity_application_profile', {
+  clientId: text('client_id')
+    .primaryKey()
+    .references(() => oauthClient.clientId, { onDelete: 'cascade' }),
+  description: text('description'),
+  banner: text('banner'),
+  discoverable: boolean('discoverable').notNull().default(false),
 })
 
 export const applicationAllowedRole = pgTable(

@@ -22,6 +22,7 @@ import { Route as AppAccountRouteImport } from './routes/_app.account'
 import { Route as AppActivityRouteImport } from './routes/_app.activity'
 import { Route as AppApplicationsRouteImport } from './routes/_app.applications'
 import { Route as AppDashboardRouteImport } from './routes/_app.dashboard'
+import { Route as AppDiscoverRouteImport } from './routes/_app.discover'
 import { Route as AppInvitationsRouteImport } from './routes/_app.invitations'
 import { Route as AppRolesRouteImport } from './routes/_app.roles'
 import { Route as AppSettingsRouteImport } from './routes/_app.settings'
@@ -94,6 +95,11 @@ const AppDashboardRoute = AppDashboardRouteImport.update({
   path: '/dashboard',
   getParentRoute: () => AppRoute,
 } as any)
+const AppDiscoverRoute = AppDiscoverRouteImport.update({
+  id: '/discover',
+  path: '/discover',
+  getParentRoute: () => AppRoute,
+} as any)
 const AppInvitationsRoute = AppInvitationsRouteImport.update({
   id: '/invitations',
   path: '/invitations',
@@ -144,6 +150,7 @@ export interface FileRoutesByFullPath {
   '/activity': typeof AppActivityRoute
   '/applications': typeof AppApplicationsRoute
   '/dashboard': typeof AppDashboardRoute
+  '/discover': typeof AppDiscoverRoute
   '/invitations': typeof AppInvitationsRoute
   '/roles': typeof AppRolesRoute
   '/settings': typeof AppSettingsRoute
@@ -165,6 +172,7 @@ export interface FileRoutesByTo {
   '/activity': typeof AppActivityRoute
   '/applications': typeof AppApplicationsRoute
   '/dashboard': typeof AppDashboardRoute
+  '/discover': typeof AppDiscoverRoute
   '/invitations': typeof AppInvitationsRoute
   '/roles': typeof AppRolesRoute
   '/settings': typeof AppSettingsRoute
@@ -188,6 +196,7 @@ export interface FileRoutesById {
   '/_app/activity': typeof AppActivityRoute
   '/_app/applications': typeof AppApplicationsRoute
   '/_app/dashboard': typeof AppDashboardRoute
+  '/_app/discover': typeof AppDiscoverRoute
   '/_app/invitations': typeof AppInvitationsRoute
   '/_app/roles': typeof AppRolesRoute
   '/_app/settings': typeof AppSettingsRoute
@@ -211,6 +220,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/applications'
     | '/dashboard'
+    | '/discover'
     | '/invitations'
     | '/roles'
     | '/settings'
@@ -232,6 +242,7 @@ export interface FileRouteTypes {
     | '/activity'
     | '/applications'
     | '/dashboard'
+    | '/discover'
     | '/invitations'
     | '/roles'
     | '/settings'
@@ -254,6 +265,7 @@ export interface FileRouteTypes {
     | '/_app/activity'
     | '/_app/applications'
     | '/_app/dashboard'
+    | '/_app/discover'
     | '/_app/invitations'
     | '/_app/roles'
     | '/_app/settings'
@@ -369,6 +381,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppDashboardRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/discover': {
+      id: '/_app/discover'
+      path: '/discover'
+      fullPath: '/discover'
+      preLoaderRoute: typeof AppDiscoverRouteImport
+      parentRoute: typeof AppRoute
+    }
     '/_app/invitations': {
       id: '/_app/invitations'
       path: '/invitations'
@@ -426,6 +445,7 @@ interface AppRouteChildren {
   AppActivityRoute: typeof AppActivityRoute
   AppApplicationsRoute: typeof AppApplicationsRoute
   AppDashboardRoute: typeof AppDashboardRoute
+  AppDiscoverRoute: typeof AppDiscoverRoute
   AppInvitationsRoute: typeof AppInvitationsRoute
   AppRolesRoute: typeof AppRolesRoute
   AppSettingsRoute: typeof AppSettingsRoute
@@ -439,6 +459,7 @@ const AppRouteChildren: AppRouteChildren = {
   AppActivityRoute: AppActivityRoute,
   AppApplicationsRoute: AppApplicationsRoute,
   AppDashboardRoute: AppDashboardRoute,
+  AppDiscoverRoute: AppDiscoverRoute,
   AppInvitationsRoute: AppInvitationsRoute,
   AppRolesRoute: AppRolesRoute,
   AppSettingsRoute: AppSettingsRoute,

@@ -1,16 +1,13 @@
 import { useState } from 'react'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { z } from 'zod'
-import { Blocks, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
-import { ResourceIcon } from '../resource-icon'
-import { api, action } from '@/lib/api-client'
+import { Blocks, Plus } from 'lucide-react'
+import { ApplicationRow } from './application-row'
 import { getApplicationCapabilities } from '@/lib/permissions'
 import { useViewer } from '../app-shell'
 import { ManagementContent, useManagementAction } from './shared'
 import { Empty, Notice, PageHeader } from '../common'
-import { ConfirmAction } from '../confirm-action'
 import { Button } from '../ui/button'
-import { Badge } from '../ui/badge'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../ui/tabs'
 import { ClientCredentialsDetails, ClientCredentialsSchema } from './application-credentials'
@@ -106,123 +103,20 @@ export const Applications = ({
                       )}
                     </Empty>
                   ) : (
-                    <div className="space-y-1">
+                    <div className="divide-y border-y">
                       {clients.map((client) => (
-                        <article
+                        <ApplicationRow
                           key={client.id}
-                          className="grid grid-cols-[3rem_minmax(0,1fr)] items-start gap-4 p-4 sm:flex sm:flex-wrap sm:items-center sm:p-6"
-                        >
-                          <ResourceIcon src={client.icon}>
-                            <Blocks size={22} />
-                          </ResourceIcon>
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <h2 className="min-w-0 break-words text-sm font-medium">
-                                {client.name ?? '名称未設定'}
-                              </h2>
-                              <Badge
-                                variant={client.disabled ? 'outline' : 'secondary'}
-                                className="rounded-md text-[10px]"
-                              >
-                                {client.disabled ? '停止中' : '有効'}
-                              </Badge>
-                              {client.createdBy === viewer.user.id && tab === 'all' && (
-                                <Badge variant="secondary" className="text-[10px]">
-                                  自分が作成
-                                </Badge>
-                              )}
-                            </div>
-                            <p className="mt-2 truncate font-mono text-[10px] text-muted-foreground">
-                              {client.clientId}
-                            </p>
-                            <p className="mt-1 text-[10px] text-muted-foreground">
-                              {client.tokenEndpointAuthMethod === 'none'
-                                ? 'Public · SPA'
-                                : 'Confidential · サーバーアプリ'}
-                            </p>
-                          </div>
-                          {(capabilities.manageAll ||
-                            (capabilities.create && client.createdBy === viewer.user.id)) && (
-                            <div className="col-span-2 flex flex-wrap items-center gap-1">
-                              <Button variant="ghost" size="sm" asChild>
-                                <Link
-                                  to="/applications/$clientId/edit"
-                                  params={{ clientId: client.clientId }}
-                                  search={{ view: tab }}
-                                  aria-label={`${client.name}を編集`}
-                                >
-                                  <Pencil />
-                                  編集
-                                </Link>
-                              </Button>
-                              <ConfirmAction
-                                title={
-                                  client.disabled
-                                    ? 'このアプリを再開しますか？'
-                                    : 'このアプリを停止しますか？'
-                                }
-                                description="停止すると、このアプリへの新しいログインと既存トークンの利用を停止します。"
-                                disabled={mutation.pending}
-                                onConfirm={() => {
-                                  void mutation.run(() =>
-                                    action('/admin/client/update', {
-                                      id: client.clientId,
-                                      name: client.name ?? '',
-                                      redirectUris: client.redirectUris,
-                                      postLogoutRedirectUris: client.postLogoutRedirectUris ?? [],
-                                      disabled: !client.disabled,
-                                    }),
-                                  )
-                                }}
-                              >
-                                <Button variant="ghost" size="sm">
-                                  {client.disabled ? '再開' : '停止'}
-                                </Button>
-                              </ConfirmAction>
-                              {client.tokenEndpointAuthMethod !== 'none' && (
-                                <ConfirmAction
-                                  title="secret を再発行しますか？"
-                                  description="現在の secret は使えなくなります。接続先アプリの設定も更新してください。"
-                                  onConfirm={() => {
-                                    void mutation.run(
-                                      async () =>
-                                        setSecret(
-                                          await api(
-                                            '/admin/client/rotate',
-                                            ClientCredentialsSchema,
-                                            {
-                                              id: client.clientId,
-                                            },
-                                          ),
-                                        ),
-                                      'secret を再発行しました。',
-                                    )
-                                  }}
-                                  disabled={mutation.pending}
-                                >
-                                  <Button variant="ghost" size="icon" aria-label="secret を再発行">
-                                    <KeyRound />
-                                  </Button>
-                                </ConfirmAction>
-                              )}
-                              <ConfirmAction
-                                title="アプリを削除しますか？"
-                                description="接続設定と、このアプリに発行したトークン・同意が削除されます。"
-                                onConfirm={() => {
-                                  void mutation.run(
-                                    () => action('/admin/client/delete', { id: client.clientId }),
-                                    'アプリを削除しました。',
-                                  )
-                                }}
-                                disabled={mutation.pending}
-                              >
-                                <Button variant="ghost" size="icon" aria-label="アプリを削除">
-                                  <Trash2 className="text-muted-foreground" />
-                                </Button>
-                              </ConfirmAction>
-                            </div>
-                          )}
-                        </article>
+                          client={client}
+                          owned={client.createdBy === viewer.user.id}
+                          editable={
+                            capabilities.manageAll ||
+                            (capabilities.create && client.createdBy === viewer.user.id)
+                          }
+                          view={tab}
+                          mutation={mutation}
+                          onCredentials={setSecret}
+                        />
                       ))}
                     </div>
                   )}

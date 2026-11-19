@@ -26,6 +26,7 @@ import {
 import {
   auditEvent,
   applicationOwner,
+  applicationProfile,
   applicationAllowedRole,
   applicationExposedRole,
   identityFlow,
@@ -46,6 +47,8 @@ import {
 } from './db/schema'
 import { newInvitationCode } from './invitation-code'
 import {
+  ApplicationProfileSchema,
+  DiscoverSchema,
   ClientInputSchema,
   EmailInvitationInputSchema,
   InvitationInputSchema,
@@ -69,11 +72,12 @@ import {
 } from '../lib/permissions'
 import {
   getApplicationAccess,
+  getApplicationProfiles,
   getApplicationRolePolicy,
   replaceApplicationRoles,
   revokeApplicationGrants,
 } from './applications'
-import { readIconMutation, serveIcon, withIconMutation, type IconBindings } from './icons'
+import { readImageMutation, serveIcon, withImageMutations, type IconBindings } from './icons'
 
 type Mailer = Parameters<typeof createAuth>[2]
 const IdSchema = z.strictObject({ id: z.string().min(1).max(200) })
@@ -83,12 +87,17 @@ const iso = (value: Date | null) => value?.toISOString() ?? null
 const safeClient = (
   client: typeof oauthClient.$inferSelect,
   createdBy: string | null,
+  profile: typeof applicationProfile.$inferSelect | null,
   policy: Awaited<ReturnType<typeof getApplicationRolePolicy>>,
 ) => ({
   id: client.id,
   clientId: client.clientId,
   name: client.name,
   icon: client.icon,
+  publicUrl: ApplicationProfileSchema.shape.publicUrl.parse(client.uri),
+  description: profile?.description ?? null,
+  banner: profile?.banner ?? null,
+  discoverable: profile?.discoverable ?? false,
   disabled: client.disabled,
   redirectUris: client.redirectUris,
   postLogoutRedirectUris: client.postLogoutRedirectUris,
@@ -147,6 +156,38 @@ export const handleApi = async (
       })
     const flow = await loadFlow(db, request)
     const auth = createAuth(db, config, sendMail, flow)
+    // Both deletion endpoints use the provider's authorized client ID and the same transaction.
+    const deleteApplication = (
+      remove: (auth: ReturnType<typeof createAuth>, tx: Database) => Promise<Response>,
+    ) =>
+      withImageMutations(
+        icons,
+        config,
+        { icon: { remove: true }, banner: { remove: true } },
+        (write) =>
+          db.transaction(async (tx) => {
+            let removeImages: (() => Promise<void>) | undefined
+            const provider = createAuth(tx, config, sendMail, flow, async (id) => {
+              const [client] = await tx
+                .select({ icon: oauthClient.icon })
+                .from(oauthClient)
+                .where(eq(oauthClient.clientId, id))
+                .for('update')
+              if (!client) return
+              const [profile] = await tx
+                .select({ banner: applicationProfile.banner })
+                .from(applicationProfile)
+                .where(eq(applicationProfile.clientId, id))
+              removeImages = async () => {
+                await write({ kind: 'applications', id }, client.icon)
+                await write({ kind: 'banners', id }, profile?.banner ?? null)
+              }
+            })
+            const response = await remove(provider, tx)
+            if (response.ok) await removeImages?.()
+            return response
+          }),
+      )
     if (request.method === 'GET' && path === '/.well-known/openid-configuration')
       return oauthProviderOpenIdConfigMetadata(auth, {
         headers: { 'Access-Control-Allow-Origin': '*' },
@@ -157,6 +198,8 @@ export const handleApi = async (
       })(request)
     if (path.startsWith('/api/auth/')) {
       if (path.startsWith('/api/auth/admin/')) throw new HttpError(404, '見つかりません。')
+      if (path === '/api/auth/oauth2/delete-client' && request.method === 'POST')
+        return await deleteApplication((provider) => provider.handler(request))
       const protocolEndpoint = [
         '/api/auth/oauth2/token',
         '/api/auth/oauth2/userinfo',
@@ -297,7 +340,7 @@ export const handleApi = async (
       })
     }
     if (path === '/api/identity/finish' && request.method === 'POST') {
-      const { data: input, icon } = await readIconMutation(request, FinishFlowSchema)
+      const { data: input, icon } = await readImageMutation(request, FinishFlowSchema)
       if (icon.file || icon.remove) {
         if (
           flow?.purpose !== 'register' ||
@@ -309,7 +352,7 @@ export const handleApi = async (
           throw new HttpError(403, 'パスキー登録を完了してください。')
         await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
       }
-      await withIconMutation(icons, config, icon, (write) =>
+      await withImageMutations(icons, config, { icon }, (write) =>
         finishIdentityFlow(
           db,
           current,
@@ -328,6 +371,15 @@ export const handleApi = async (
     )
       throw new HttpError(403, 'パスキーでのログインを完了してください。')
 
+    if (path === '/api/discover' && request.method === 'GET')
+      return json(DiscoverSchema.parse(await getApplicationProfiles(db, current.user.id)))
+    if (path === '/api/application/profile' && request.method === 'GET') {
+      const id = IdSchema.shape.id.parse(url.searchParams.get('client_id'))
+      const [profile] = await getApplicationProfiles(db, current.user.id, id)
+      if (!profile) throw new HttpError(404, '接続アプリを確認できません。')
+      return json(ApplicationProfileSchema.parse(profile))
+    }
+
     if (
       ['/api/account/delete', '/api/admin/user/delete'].includes(path) &&
       request.method === 'POST'
@@ -336,7 +388,7 @@ export const handleApi = async (
       if (self) z.strictObject({}).parse(await readJson(request))
       const id = self ? current.user.id : IdSchema.parse(await readJson(request)).id
       if (!self) requirePermission(authorization.permissions, 'users:write')
-      await withIconMutation(icons, config, { remove: true }, (write) =>
+      await withImageMutations(icons, config, { icon: { remove: true } }, (write) =>
         db.transaction(async (tx) => {
           await tx
             .select()
@@ -417,9 +469,9 @@ export const handleApi = async (
       })
     }
     if (path === '/api/account/profile' && request.method === 'POST') {
-      const { data: input, icon } = await readIconMutation(request, FinishFlowSchema)
+      const { data: input, icon } = await readImageMutation(request, FinishFlowSchema)
       if (icon.file || icon.remove) await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
-      await withIconMutation(icons, config, icon, (write) =>
+      await withImageMutations(icons, config, { icon }, (write) =>
         db.transaction(async (tx) => {
           const [account] = await tx
             .select()
@@ -541,9 +593,14 @@ export const handleApi = async (
           .limit(100),
         applications.access
           ? db
-              .select({ client: oauthClient, createdBy: applicationOwner.createdBy })
+              .select({
+                client: oauthClient,
+                createdBy: applicationOwner.createdBy,
+                profile: applicationProfile,
+              })
               .from(oauthClient)
               .leftJoin(applicationOwner, eq(applicationOwner.clientId, oauthClient.clientId))
+              .leftJoin(applicationProfile, eq(applicationProfile.clientId, oauthClient.clientId))
               .where(clientFilter)
               .orderBy(desc(oauthClient.createdAt))
           : Promise.resolve([]),
@@ -637,9 +694,9 @@ export const handleApi = async (
             .map((entry) => entry.roleId),
           createdAt: iso(v.createdAt),
         })),
-        clients: clients.map(({ client, createdBy }) => {
+        clients: clients.map(({ client, createdBy, profile }) => {
           const allowed = allowedRoles.filter((entry) => entry.clientId === client.clientId)
-          return safeClient(client, createdBy, {
+          return safeClient(client, createdBy, profile, {
             allowedRoleIds: allowed.length ? allowed.map((entry) => entry.roleId) : null,
             exposedRoleIds: exposedRoles
               .filter((entry) => entry.clientId === client.clientId)
@@ -913,15 +970,21 @@ export const handleApi = async (
     }
     if (path === '/api/admin/client' && request.method === 'POST') {
       requirePermission(permissions, 'applications:create')
-      const { data: input, icon } = await readIconMutation(request, ClientInputSchema)
-      if (icon.file || icon.remove) await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
+      const {
+        data: input,
+        icon,
+        banner,
+      } = await readImageMutation(request, ClientInputSchema, 'application')
+      if (icon.file || icon.remove || banner.file || banner.remove)
+        await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
       checkRedirects([...input.redirectUris, ...input.postLogoutRedirectUris], config)
-      const result = await withIconMutation(icons, config, icon, (write) =>
+      const result = await withImageMutations(icons, config, { icon, banner }, (write) =>
         db.transaction(async (tx) => {
           const result = await createAuth(tx, config, sendMail, flow).api.adminCreateOAuthClient({
             headers: request.headers,
             body: {
               client_name: input.name,
+              client_uri: input.publicUrl ?? undefined,
               redirect_uris: input.redirectUris,
               ...(input.postLogoutRedirectUris.length
                 ? { post_logout_redirect_uris: input.postLogoutRedirectUris }
@@ -945,6 +1008,12 @@ export const handleApi = async (
             input.exposedRoleIds,
           )
           const image = await write({ kind: 'applications', id: result.client_id }, null)
+          await tx.insert(applicationProfile).values({
+            clientId: result.client_id,
+            description: input.description,
+            discoverable: input.discoverable,
+            banner: await write({ kind: 'banners', id: result.client_id }, null),
+          })
           if (image !== undefined)
             await tx
               .update(oauthClient)
@@ -969,6 +1038,9 @@ export const handleApi = async (
         data: {
           id,
           name,
+          publicUrl,
+          description,
+          discoverable,
           redirectUris,
           postLogoutRedirectUris,
           disabled,
@@ -976,7 +1048,8 @@ export const handleApi = async (
           exposedRoleIds,
         },
         icon,
-      } = await readIconMutation(
+        banner,
+      } = await readImageMutation(
         request,
         ClientInputSchema.omit({ type: true }).extend({
           id: z.string(),
@@ -984,12 +1057,14 @@ export const handleApi = async (
           allowedRoleIds: RoleIdsSchema.nullable().optional(),
           exposedRoleIds: OptionalRoleIdsSchema.optional(),
         }),
+        'application',
       )
       if (!(await getApplicationAccess(db, permissions, current.user.id, id)).manage)
         throw new HttpError(403, 'このアプリケーションを管理する権限がありません。')
-      if (icon.file || icon.remove) await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
+      if (icon.file || icon.remove || banner.file || banner.remove)
+        await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
       checkRedirects([...redirectUris, ...postLogoutRedirectUris], config)
-      await withIconMutation(icons, config, icon, (write) =>
+      await withImageMutations(icons, config, { icon, banner }, (write) =>
         db.transaction(async (tx) => {
           const [client] = await tx
             .select()
@@ -1021,14 +1096,31 @@ export const handleApi = async (
             },
           })
           const image = await write({ kind: 'applications', id }, client.icon)
-          if (image !== undefined)
-            await tx.update(oauthClient).set({ icon: image }).where(eq(oauthClient.clientId, id))
           // The provider accepts non-empty arrays only; explicitly clear an optional logout list.
-          if (!postLogoutRedirectUris.length)
+          await tx
+            .update(oauthClient)
+            .set({ icon: image, uri: publicUrl, postLogoutRedirectUris })
+            .where(eq(oauthClient.clientId, id))
+          if (
+            description !== undefined ||
+            discoverable !== undefined ||
+            banner.file ||
+            banner.remove
+          ) {
+            const [profile] = await tx
+              .select({ banner: applicationProfile.banner })
+              .from(applicationProfile)
+              .where(eq(applicationProfile.clientId, id))
+            const fields = {
+              description,
+              discoverable,
+              banner: await write({ kind: 'banners', id }, profile?.banner ?? null),
+            }
             await tx
-              .update(oauthClient)
-              .set({ postLogoutRedirectUris: [] })
-              .where(and(eq(oauthClient.clientId, id), eq(oauthClient.referenceId, 'default')))
+              .insert(applicationProfile)
+              .values({ clientId: id, ...fields })
+              .onConflictDoUpdate({ target: applicationProfile.clientId, set: fields })
+          }
           if (disabled || changed) await revokeApplicationGrants(tx, id)
           await recordAudit(tx, current.user.id, 'client.updated', result.client_id)
         }),
@@ -1050,24 +1142,11 @@ export const handleApi = async (
       const { id } = IdSchema.parse(await readJson(request))
       if (!(await getApplicationAccess(db, permissions, current.user.id, id)).manage)
         throw new HttpError(403, 'このアプリケーションを管理する権限がありません。')
-      await withIconMutation(icons, config, { remove: true }, (write) =>
-        db.transaction(async (tx) => {
-          const [client] = await tx
-            .select()
-            .from(oauthClient)
-            .where(eq(oauthClient.clientId, id))
-            .for('update')
-          if (!client || !(await getApplicationAccess(tx, permissions, current.user.id, id)).manage)
-            throw new HttpError(403, 'このアプリケーションを管理する権限がありません。')
-          await write({ kind: 'applications', id }, client.icon)
-          await createAuth(tx, config, sendMail, flow).api.deleteOAuthClient({
-            headers: request.headers,
-            body: { client_id: id },
-          })
-          await recordAudit(tx, current.user.id, 'client.deleted', id)
-        }),
-      )
-      return json({ ok: true })
+      return await deleteApplication(async (provider, tx) => {
+        await provider.api.deleteOAuthClient({ headers: request.headers, body: { client_id: id } })
+        await recordAudit(tx, current.user.id, 'client.deleted', id)
+        return json({ ok: true })
+      })
     }
     throw new HttpError(404, '見つかりません。')
   } catch (error) {

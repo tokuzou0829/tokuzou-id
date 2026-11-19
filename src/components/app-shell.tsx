@@ -4,6 +4,7 @@ import {
   Activity,
   Blocks,
   ChevronDown,
+  Compass,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -50,6 +51,7 @@ const ManagementProvider = ({ children }: { children: ReactNode }) => {
 }
 const navigation = [
   { to: '/dashboard', label: '概要', icon: LayoutDashboard, access: 'always' },
+  { to: '/discover', label: 'みつける', icon: Compass, access: 'always' },
   { to: '/users', label: 'ユーザー', icon: Users, access: 'users:read' },
   { to: '/applications', label: 'アプリケーション', icon: Blocks, access: 'applications' },
   { to: '/invitations', label: '招待', icon: MailPlus, access: 'invitations:manage' },

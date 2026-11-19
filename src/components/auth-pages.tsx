@@ -3,9 +3,16 @@ import { Fingerprint, ImagePlus, IdCard, KeyRound, Mail, RefreshCw, UserRound } 
 import { iconMutationBody } from '@/lib/icons'
 import { IconPicker } from './icon-picker'
 import { ResourceIcon } from './resource-icon'
+import { ApplicationArtwork } from './application-artwork'
+import { ApplicationLink } from './application-link'
 import { authClient } from '@/lib/auth-client'
 import { action, api, ApiError } from '@/lib/api-client'
-import { StartFlowResultSchema, ViewerSchema } from '@/lib/contracts'
+import {
+  ApplicationProfileSchema,
+  type ApplicationProfile,
+  StartFlowResultSchema,
+  ViewerSchema,
+} from '@/lib/contracts'
 import { useResource } from '@/lib/use-resource'
 import { useHydrated } from '@/lib/use-hydrated'
 import { getConsentPermissions } from '@/lib/oidc-claims'
@@ -445,11 +452,9 @@ export const AccessDenied = () => {
 }
 
 export const Consent = () => {
-  const [client, setClient] = useState<{
-    name: string
-    icon: string | null
-    permissions: string[]
-  } | null>(null)
+  const [client, setClient] = useState<(ApplicationProfile & { permissions: string[] }) | null>(
+    null,
+  )
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
@@ -459,15 +464,12 @@ export const Consent = () => {
       setError('接続元のアプリからやり直してください。')
       return
     }
-    authClient.oauth2
-      .publicClient({ query: { client_id: clientId } })
-      .then((result) => {
-        if (result.error || !result.data) throw new Error('接続アプリを確認できません。')
-        setClient({
-          name: result.data.client_name ?? 'アプリ',
-          icon: result.data.logo_uri ?? null,
-          permissions: getConsentPermissions(params),
-        })
+    api(
+      `/application/profile?${new URLSearchParams({ client_id: clientId })}`,
+      ApplicationProfileSchema,
+    )
+      .then((profile) => {
+        setClient({ ...profile, permissions: getConsentPermissions(params) })
       })
       .catch((reason: unknown) => setError(authError(reason)))
   }, [])
@@ -484,12 +486,43 @@ export const Consent = () => {
   }
   return (
     <AuthFrame>
-      {client?.icon && (
-        <ResourceIcon src={client.icon} alt={`${client.name}のアイコン`} className="mb-5 size-16">
-          <ImagePlus />
-        </ResourceIcon>
+      {client && (client.banner || client.icon) && (
+        <div className="mb-5">
+          <ApplicationArtwork
+            banner={
+              client.banner && (
+                <img
+                  src={client.banner}
+                  alt={`${client.name ?? 'アプリ'}のバナー`}
+                  className="size-full rounded-xl object-cover"
+                />
+              )
+            }
+            icon={
+              client.icon && (
+                <ResourceIcon
+                  src={client.icon}
+                  alt={`${client.name ?? 'アプリ'}のアイコン`}
+                  className="size-full rounded-xl"
+                >
+                  <ImagePlus />
+                </ResourceIcon>
+              )
+            }
+          />
+        </div>
       )}
-      <h1 className="page-heading mb-8">{client?.name ?? 'アプリ'}と連携</h1>
+      <h1 className="page-heading mb-4 break-words">{client?.name ?? 'アプリ'}と連携</h1>
+      {client?.description && (
+        <p className="mb-3 whitespace-pre-line break-words text-sm leading-relaxed">
+          {client.description}
+        </p>
+      )}
+      {client?.publicUrl && (
+        <div className="mb-6">
+          <ApplicationLink url={client.publicUrl} />
+        </div>
+      )}
       {error && (
         <Notice error className="mb-6">
           {error}

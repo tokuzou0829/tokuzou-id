@@ -29,8 +29,18 @@ export const EmailInvitationInputSchema = z.strictObject({
 })
 export const VerifyFlowSchema = z.strictObject({ otp: z.string().regex(/^\d{6}$/) })
 export const FinishFlowSchema = z.strictObject({ name: z.string().trim().min(1).max(100) })
+export const PublicUrlSchema = z
+  .url({ protocol: /^https?$/, normalize: true })
+  .max(2048)
+  .refine((value) => {
+    const url = URL.parse(value)
+    return !!url && !url.username && !url.password
+  })
 export const ClientInputSchema = z.strictObject({
   name: z.string().trim().min(1).max(100),
+  description: z.string().trim().min(1).max(500).nullable().optional(),
+  publicUrl: PublicUrlSchema.nullable().optional(),
+  discoverable: z.boolean().optional(),
   type: z.enum(['confidential', 'public']),
   redirectUris: z.array(z.url()).min(1).max(20),
   postLogoutRedirectUris: z.array(z.url()).max(20).default([]),
@@ -57,11 +67,19 @@ export const ViewerSchema = z.object({
   permissions: z.array(PermissionSchema),
 })
 export type Viewer = z.infer<typeof ViewerSchema>
-export const ClientSchema = z.object({
-  id: z.string(),
+export const ApplicationProfileSchema = z.object({
   clientId: z.string(),
   name: z.string().nullable(),
   icon: z.string().nullable(),
+  description: z.string().nullable(),
+  publicUrl: PublicUrlSchema.nullable().catch(null),
+  banner: z.string().nullable(),
+})
+export const DiscoverSchema = z.array(ApplicationProfileSchema)
+export type ApplicationProfile = z.infer<typeof ApplicationProfileSchema>
+export const ClientSchema = ApplicationProfileSchema.extend({
+  id: z.string(),
+  discoverable: z.boolean(),
   disabled: z.boolean().nullable(),
   redirectUris: z.array(z.string()),
   postLogoutRedirectUris: z.array(z.string()).nullable(),

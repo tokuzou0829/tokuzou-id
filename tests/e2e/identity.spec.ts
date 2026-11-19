@@ -737,7 +737,9 @@ test('renders public pages in light, dark and mobile layouts without client erro
   expect(errors).toEqual([])
 })
 
-test('uploads, center-crops and removes profile and application icons', async ({ page }) => {
+test('manages profile images and publishes application banners to Discover and consent', async ({
+  page,
+}) => {
   await enroll(page, 'admin@example.test', '管理者')
   await page.getByRole('link', { name: 'アカウント', exact: true }).click()
   await page
@@ -782,10 +784,23 @@ test('uploads, center-crops and removes profile and application icons', async ({
   await page.setViewportSize({ width: 1280, height: 720 })
   await page.getByRole('link', { name: 'アプリケーション', exact: true }).click()
   await page.getByRole('link', { name: 'アプリを追加', exact: true }).first().click()
-  await page
-    .getByLabel('アプリのアイコン', { exact: true })
-    .setInputFiles('tests/fixtures/icon-stripes.png')
+  for (const name of ['バナー画像を追加', 'アイコンを追加']) {
+    await page.getByRole('button', { name, exact: true }).click()
+    await expect(page.getByRole('menuitem', { name: '削除', exact: true })).toHaveCount(0)
+    const [chooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      page.getByRole('menuitem', { name: '画像をアップロード', exact: true }).click(),
+    ])
+    await chooser.setFiles('tests/fixtures/icon-stripes.png')
+  }
   await page.getByLabel('アプリ名', { exact: true }).fill('アイコン付きアプリ')
+  await page.getByLabel('説明（任意）', { exact: true }).fill('予定を共有するアプリです。')
+  await page
+    .getByLabel('公開URL（任意）', { exact: true })
+    .fill('https://calendar.example.test/start')
+  const publish = page.getByRole('switch', { name: 'みつけるで公開' })
+  await expect(publish).not.toBeChecked()
+  await publish.check()
   await page.getByLabel('リダイレクト URI', { exact: true }).fill(`${testAppOrigin}/callback`)
   await page.getByRole('button', { name: '保存する', exact: true }).click()
   await page.getByRole('link', { name: '保存しました', exact: true }).click()
@@ -796,6 +811,23 @@ test('uploads, center-crops and removes profile and application icons', async ({
   await expect(appIcon).toBeVisible()
   const src = await appIcon.getAttribute('src')
   await page.screenshot({ path: 'test-results/application-icon.png', fullPage: true })
+  await page.getByRole('link', { name: 'みつける', exact: true }).click()
+  await expect(article).toContainText('予定を共有するアプリです。')
+  await expect(article.getByRole('link')).toHaveAttribute(
+    'href',
+    'https://calendar.example.test/start',
+  )
+  const banner = article.locator('img[src*="/banners/"]')
+  await expect(banner).toBeVisible()
+  const bannerSrc = await banner.getAttribute('src')
+  await expect
+    .poll(() => banner.evaluate((img: HTMLImageElement) => [img.naturalWidth, img.naturalHeight]))
+    .toEqual([1200, 600])
+  await page.screenshot({ path: 'test-results/discover-desktop.png', fullPage: true })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(article.getByRole('link')).toBeInViewport()
+  await page.screenshot({ path: 'test-results/discover-mobile.png', fullPage: true })
+  await page.setViewportSize({ width: 1280, height: 720 })
   const overview = (await (await page.request.get('/api/admin/overview')).json()) as {
     clients: { clientId: string }[]
   }
@@ -809,9 +841,50 @@ test('uploads, center-crops and removes profile and application icons', async ({
     src!,
   )
   await page.screenshot({ path: 'test-results/consent-icon.png', fullPage: true })
+  await expect(page.getByRole('img', { name: 'アイコン付きアプリのバナー' })).toHaveAttribute(
+    'src',
+    bannerSrc!,
+  )
+  const assertOverlap = async (bannerName: string, iconName: string) => {
+    const banner = await page.getByRole('img', { name: bannerName, exact: true }).boundingBox()
+    const icon = await page.getByRole('img', { name: iconName, exact: true }).boundingBox()
+    expect(banner).not.toBeNull()
+    expect(icon).not.toBeNull()
+    expect(icon!.y).toBeLessThan(banner!.y + banner!.height)
+    expect(icon!.y + icon!.height).toBeGreaterThan(banner!.y + banner!.height)
+    expect(icon!.x).toBeLessThan(banner!.x + banner!.width / 2)
+  }
+  await assertOverlap('アイコン付きアプリのバナー', 'アイコン付きアプリのアイコン')
+  await expect(page.getByText('予定を共有するアプリです。')).toBeVisible()
+  await expect(page.getByRole('link', { name: /calendar\.example\.test/ })).toHaveAttribute(
+    'href',
+    'https://calendar.example.test/start',
+  )
   await page.goto('/applications')
+  await page.setViewportSize({ width: 390, height: 844 })
+  const operations = article.getByRole('button', { name: 'アイコン付きアプリの操作' })
+  await operations.click()
+  await page.getByRole('menuitem', { name: '接続情報' }).click()
+  await expect(page.getByRole('dialog')).toContainText(overview.clients[0]!.clientId)
+  await page.keyboard.press('Escape')
+  await expect(operations).toBeFocused()
+  await operations.click()
+  await page.getByRole('menuitem', { name: '停止', exact: true }).click()
+  await expect(page.getByRole('alertdialog')).toContainText('このアプリを停止しますか？')
+  await page.getByRole('button', { name: 'キャンセル', exact: true }).click()
+  await expect(operations).toBeFocused()
   await page.getByRole('link', { name: 'アイコン付きアプリを編集', exact: true }).click()
-  await page.getByRole('button', { name: '画像を削除', exact: true }).click()
+  await expect(publish).toBeChecked()
+  await assertOverlap('バナー画像のプレビュー', 'アプリのアイコンのプレビュー')
+  await publish.uncheck()
+  for (const name of ['バナー画像', 'アイコン']) {
+    await page.getByRole('button', { name: `${name}を変更`, exact: true }).click()
+    await expect(
+      page.getByRole('menuitem', { name: '画像をアップロード', exact: true }),
+    ).toBeVisible()
+    await page.getByRole('menuitem', { name: '削除', exact: true }).click()
+    await expect(page.getByRole('button', { name: `${name}を追加`, exact: true })).toBeVisible()
+  }
   await page.getByRole('button', { name: '保存する', exact: true }).click()
   await expect(page.getByRole('status')).toContainText('アプリケーションを保存しました。')
   await expect(page).toHaveURL(new RegExp(`/applications/${overview.clients[0]!.clientId}/edit`))
@@ -821,6 +894,10 @@ test('uploads, center-crops and removes profile and application icons', async ({
   await page.getByRole('link', { name: 'アプリケーション一覧に戻る', exact: true }).click()
   await expect(article.locator('img')).toHaveCount(0)
   expect((await page.request.get(src!)).status()).toBe(404)
+  expect((await page.request.get(bannerSrc!)).status()).toBe(404)
+  await page.getByRole('button', { name: 'メニューを開く' }).click()
+  await page.getByRole('link', { name: 'みつける', exact: true }).click()
+  await expect(page.getByText('現在、利用できる公開アプリはありません。')).toBeVisible()
   await page.goto('/account')
   await page.getByRole('button', { name: '画像を削除', exact: true }).click()
   await page.getByRole('button', { name: '変更を保存', exact: true }).click()
