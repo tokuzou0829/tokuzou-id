@@ -282,7 +282,8 @@ const ApplicationForm = ({
           required
         />
         <p className="text-xs leading-5 text-muted-foreground">
-          完全一致する URL を1行に1つ入力します。すべてのアプリで PKCE を使用します。
+          完全一致する URL を1行に1つ入力します。localhost とローカル IP に限り HTTP
+          も使用できます。 すべてのアプリで PKCE を使用します。
         </p>
       </div>
       <div className="field">

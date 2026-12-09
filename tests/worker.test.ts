@@ -13,8 +13,8 @@ neonConfig.wsProxy = () => '127.0.0.1:4445'
 neonConfig.useSecureWebSocket = false
 neonConfig.pipelineConnect = false
 const config = ConfigSchema.parse({
-  AUTH_BASE_URL: 'http://localhost:3000',
-  PASSKEY_RP_ID: 'localhost',
+  AUTH_BASE_URL: 'https://id.example.test',
+  PASSKEY_RP_ID: 'id.example.test',
   EMAIL_FROM: 'identity@example.test',
   BOOTSTRAP_ADMIN_EMAIL: 'admin@example.test',
   DATABASE_URL: 'postgresql://postgres:postgres@localhost:4444/postgres',
@@ -123,13 +123,16 @@ it('runs OTP boundaries and application transactions through Workers and Neon We
     width: 512,
     height: 512,
   })
+  const localhostCallback = 'http://localhost:3000/auth/callback'
+  const lanCallback = 'http://192.168.1.10:3000/auth/callback'
   const created = await call(
     '/api/admin/client',
     iconMutationBody(
       {
         name: 'Worker application',
         type: 'confidential',
-        redirectUris: ['https://app.example.test/callback'],
+        redirectUris: [localhostCallback],
+        postLogoutRedirectUris: ['http://[::1]:3000/'],
         allowedRoleIds: ['admin'],
         exposedRoleIds: ['admin', 'user'],
       },
@@ -147,6 +150,8 @@ it('runs OTP boundaries and application transactions through Workers and Neon We
       {
         clientId,
         createdBy: me.user.id,
+        redirectUris: [localhostCallback],
+        postLogoutRedirectUris: ['http://[::1]:3000/'],
         allowedRoleIds: ['admin'],
         exposedRoleIds: ['admin', 'user'],
       },
@@ -163,7 +168,7 @@ it('runs OTP boundaries and application transactions through Workers and Neon We
       client_id: clientId,
       response_type: 'code',
       scope: 'openid roles offline_access',
-      redirect_uri: 'https://app.example.test/callback',
+      redirect_uri: localhostCallback,
       nonce: 'worker-role-nonce',
       code_challenge: challenge,
       code_challenge_method: 'S256',
@@ -176,13 +181,14 @@ it('runs OTP boundaries and application transactions through Workers and Neon We
     oauth_query: consentUrl.search.slice(1),
   })
   const target = new URL(((await consent.json()) as { url: string }).url)
+  expect(target.origin + target.pathname).toBe(localhostCallback)
   const tokens = await call(
     '/api/auth/oauth2/token',
     new URLSearchParams({
       grant_type: 'authorization_code',
       code: target.searchParams.get('code')!,
       code_verifier: verifier,
-      redirect_uri: 'https://app.example.test/callback',
+      redirect_uri: localhostCallback,
     }),
     { authorization: `Basic ${btoa(`${clientId}:${clientSecret}`)}` },
   )
@@ -192,14 +198,23 @@ it('runs OTP boundaries and application transactions through Workers and Neon We
   const claims = await call('/api/auth/oauth2/userinfo', undefined, bearer)
   expect(claims.status, await claims.clone().text()).toBe(200)
   expect(await claims.json()).toMatchObject({ 'role.admin': true, 'role.user': false })
-  const updated = await call('/api/admin/client/update', {
+  const update = {
     id: clientId,
     name: 'Worker application',
-    redirectUris: ['https://app.example.test/callback'],
+    redirectUris: [lanCallback],
     disabled: false,
     allowedRoleIds: ['user'],
     exposedRoleIds: ['user'],
-  })
+  }
+  for (const invalid of [
+    { redirectUris: [lanCallback, 'http://example.test/cb'] },
+    { postLogoutRedirectUris: ['http://localhost.example.test/'] },
+    { redirectUris: ['http://user@localhost/cb'] },
+    { redirectUris: [localhostCallback + '#fragment'] },
+  ]) {
+    expect((await call('/api/admin/client/update', { ...update, ...invalid })).status).toBe(400)
+  }
+  const updated = await call('/api/admin/client/update', update)
   expect(updated.status, await updated.clone().text()).toBe(200)
   expect((await call('/api/auth/oauth2/userinfo', undefined, bearer)).status).toBe(401)
   const denied = await call(
@@ -207,7 +222,7 @@ it('runs OTP boundaries and application transactions through Workers and Neon We
       client_id: clientId,
       response_type: 'code',
       scope: 'openid',
-      redirect_uri: 'https://app.example.test/callback',
+      redirect_uri: lanCallback,
       state: 'worker-denied-state',
       code_challenge: challenge,
       code_challenge_method: 'S256',
@@ -221,6 +236,7 @@ it('runs OTP boundaries and application transactions through Workers and Neon We
     oauth_query: deniedPage.search.slice(1),
   })
   const deniedCallback = new URL(((await returned.json()) as { url: string }).url)
+  expect(deniedCallback.origin + deniedCallback.pathname).toBe(lanCallback)
   expect(deniedCallback.searchParams.get('error')).toBe('access_denied')
   expect(deniedCallback.searchParams.get('state')).toBe('worker-denied-state')
   expect(deniedCallback.searchParams.get('code')).toBeNull()

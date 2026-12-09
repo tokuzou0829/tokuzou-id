@@ -110,7 +110,7 @@ pnpm run deploy
 
 すべてのクライアントで S256 PKCE を使用します。Confidential client の token endpoint 認証は `client_secret_basic`、Public client は `none` です。`state` と `nonce` の生成・検証も接続先の OIDC ライブラリで行ってください。`profile`・`email` の情報は UserInfo から取得します。`email` スコープが許可された場合は、Cloudflare Access などとの互換性のため、ID token にも `email` と `email_verified` を含めます。`claims` パラメーターによる個別要求にも対応します。
 
-本番の redirect URI は HTTPS 必須です。ローカル開発用の issuer の場合のみ localhost / 127.0.0.1 の HTTP コールバックを許可します。ログアウト先を利用する場合は、対応する URL をアプリの設定に登録してください。ログアウトのエンドポイントは Discovery に記載されます。
+リダイレクト URI とログアウト後の URI には原則 HTTPS を使用します。本番を含むすべての環境で、`localhost`、ループバック（`127.0.0.0/8`、`::1`）、プライベート IP（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`fc00::/7`）に限り HTTP も登録できます。例として `http://localhost:3000/auth/callback` や `http://192.168.1.10:3000/auth/callback` が使えます。HTTP は通信が暗号化されないため、信頼できる開発環境でのみ使用してください。ログアウトのエンドポイントは Discovery に記載されます。
 
 招待・公開登録・復旧を挟んでも署名付き認可リクエストを保持します。OTP だけでは認可できず、パスキー登録後にパスキーでログインする必要があります。動的クライアント登録、パスワード認証、SNS ログイン、複数組織、機械間 grant は無効です。
 

@@ -10,6 +10,7 @@ import type { Database } from './db/database'
 import * as schema from './db/schema'
 import { canRegister, recordAudit } from './identity'
 import { passkeyName } from './passkey-name'
+import { isLocalHttpRedirect } from './redirect-uri'
 import { getUserAuthorization } from './permissions'
 import { canUseApplication, getApplicationAccess, getApplicationRoleClaims } from './applications'
 import { getApplicationCapabilities } from '../lib/permissions'
@@ -238,10 +239,7 @@ export const createAuth = (
             : {},
         grantTypes: ['authorization_code', 'refresh_token'],
         allowDynamicClientRegistration: false,
-        allowInsecureRedirectUri: (url) =>
-          config.AUTH_BASE_URL.startsWith('http://localhost:') &&
-          url.protocol === 'http:' &&
-          ['localhost', '127.0.0.1'].includes(url.hostname),
+        allowInsecureRedirectUri: isLocalHttpRedirect,
         clientReference: () => 'default',
         clientPrivileges: async ({ user: account, session: current, action, clientId }) => {
           if (

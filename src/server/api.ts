@@ -46,6 +46,7 @@ import {
   verification,
 } from './db/schema'
 import { newInvitationCode } from './invitation-code'
+import { isLocalHttpRedirect } from './redirect-uri'
 import {
   ApplicationProfileSchema,
   DiscoverSchema,
@@ -106,21 +107,16 @@ const safeClient = (
   createdBy,
   ...policy,
 })
-const checkRedirects = (uris: string[], config: Config) => {
+const checkRedirects = (uris: string[]) => {
   for (const uri of uris) {
     const url = new URL(uri)
-    if (
-      url.hash ||
-      url.username ||
-      url.password ||
-      (url.protocol !== 'https:' &&
-        !(
-          config.AUTH_BASE_URL.startsWith('http://localhost:') &&
-          url.protocol === 'http:' &&
-          ['localhost', '127.0.0.1'].includes(url.hostname)
-        ))
-    )
-      throw new HttpError(400, 'リダイレクト URI は HTTPS の完全な URL を指定してください。')
+    if (uri.includes('#') || url.username || url.password)
+      throw new HttpError(400, 'リダイレクト URI に認証情報やフラグメントは指定できません。')
+    if (url.protocol !== 'https:' && !isLocalHttpRedirect(url))
+      throw new HttpError(
+        400,
+        'リダイレクト URI には HTTPS を使用してください。localhost とローカル IP に限り HTTP も使用できます。',
+      )
   }
 }
 
@@ -977,7 +973,7 @@ export const handleApi = async (
       } = await readImageMutation(request, ClientInputSchema, 'application')
       if (icon.file || icon.remove || banner.file || banner.remove)
         await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
-      checkRedirects([...input.redirectUris, ...input.postLogoutRedirectUris], config)
+      checkRedirects([...input.redirectUris, ...input.postLogoutRedirectUris])
       const result = await withImageMutations(icons, config, { icon, banner }, (write) =>
         db.transaction(async (tx) => {
           const result = await createAuth(tx, config, sendMail, flow).api.adminCreateOAuthClient({
@@ -1063,7 +1059,7 @@ export const handleApi = async (
         throw new HttpError(403, 'このアプリケーションを管理する権限がありません。')
       if (icon.file || icon.remove || banner.file || banner.remove)
         await takeRateLimit(db, `icon:${current.user.id}`, 30, 3600)
-      checkRedirects([...redirectUris, ...postLogoutRedirectUris], config)
+      checkRedirects([...redirectUris, ...postLogoutRedirectUris])
       await withImageMutations(icons, config, { icon, banner }, (write) =>
         db.transaction(async (tx) => {
           const [client] = await tx
