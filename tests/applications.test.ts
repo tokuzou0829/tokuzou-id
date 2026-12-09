@@ -196,6 +196,7 @@ it('lists only published, active applications the viewer can use and preserves p
   const { clientId } = await create('Directory')
   const profilePath = `/api/application/profile?client_id=${clientId}`
   const discover = async () => (await call('/api/discover')).json()
+  const featured = async () => (await call('/api/discover/featured')).json()
   const input = {
     id: clientId,
     name: 'Directory',
@@ -207,6 +208,7 @@ it('lists only published, active applications the viewer can use and preserves p
   // Existing clients may predate profile rows.
   await database.db.delete(applicationProfile).where(eq(applicationProfile.clientId, clientId))
   expect(await discover()).toEqual([])
+  expect(await featured()).toEqual([])
   expect(await (await call(profilePath)).json()).toMatchObject({ name: 'Directory', banner: null })
   for (const publicUrl of ['about:blank', 'https://person@example.test', 'invalid'])
     expect((await save({ publicUrl })).status).toBe(400)
@@ -214,13 +216,16 @@ it('lists only published, active applications the viewer can use and preserves p
   const profile = { clientId, ...fields, name: 'Directory', icon: null, banner: null }
   expect((await save({ ...fields, discoverable: true })).status).toBe(200)
   expect(await discover()).toEqual([profile])
+  expect(await featured()).toEqual([profile])
   expect((await save({ disabled: true })).status).toBe(200)
   expect(await discover()).toEqual([])
+  expect(await featured()).toEqual([])
   expect((await call(profilePath)).status).toBe(404)
   expect((await save({})).status).toBe(200)
   expect(await discover()).toEqual([profile])
   expect((await save({ discoverable: false })).status).toBe(200)
   expect(await discover()).toEqual([])
+  expect(await featured()).toEqual([])
   expect(await (await call(profilePath)).json()).toEqual(profile)
   expect((await save({ allowedRoleIds: ['user', 'reader'], discoverable: true })).status).toBe(200)
   expect(await discover()).toEqual([])
@@ -228,10 +233,32 @@ it('lists only published, active applications the viewer can use and preserves p
   await actAs('member', 'user')
   expect((await call('/api/admin/overview')).status).toBe(403)
   expect(await discover()).toEqual([profile])
+  expect(await featured()).toEqual([])
   await database.db.update(session).set({ assurance: 'setup' })
   expect((await call('/api/discover')).status).toBe(403)
   cookies.clear()
   expect((await call('/api/discover')).status).toBe(401)
+  expect(await featured()).toEqual([])
+})
+
+it('features up to three published apps in name order before sign-in', async () => {
+  for (const name of ['Delta', 'Alpha', 'Gamma', 'Beta']) {
+    const response = await call('/api/admin/client', {
+      name,
+      type: 'public',
+      discoverable: true,
+      redirectUris: ['https://app.example.test/callback'],
+    })
+    expect(response.status).toBe(201)
+  }
+  cookies.clear()
+  const response = await call('/api/discover/featured')
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject([
+    { name: 'Alpha' },
+    { name: 'Beta' },
+    { name: 'Delta' },
+  ])
 })
 
 it('allows global managers to manage other creators while keeping creation a separate permission', async () => {

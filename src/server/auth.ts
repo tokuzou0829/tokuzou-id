@@ -1,4 +1,5 @@
 import { betterAuth } from 'better-auth'
+import { makeSignature } from 'better-auth/crypto'
 import { APIError, createAuthMiddleware } from 'better-auth/api'
 import { drizzleAdapter } from '@better-auth/drizzle-adapter'
 import { admin, emailOTP, jwt } from 'better-auth/plugins'
@@ -108,6 +109,25 @@ export const createAuth = (
             }
             if (context?.path !== '/sign-in/email-otp' || !flow || flow.email !== account.email)
               throw new APIError('FORBIDDEN', { message: 'パスキーでログインしてください。' })
+            if (flow.purpose === 'login') {
+              if (!account.onboardingComplete)
+                throw new APIError('FORBIDDEN', { message: 'アカウント登録が完了していません。' })
+              const [consumed] = await db
+                .update(schema.identityFlow)
+                .set({ consumedAt: new Date() })
+                .where(
+                  and(
+                    eq(schema.identityFlow.id, flow.id),
+                    isNull(schema.identityFlow.consumedAt),
+                    gt(schema.identityFlow.expiresAt, new Date()),
+                  ),
+                )
+                .returning({ id: schema.identityFlow.id })
+              if (!consumed)
+                throw new APIError('BAD_REQUEST', { message: '確認コードを再送してください。' })
+              await recordAudit(db, account.id, 'session.created', account.id)
+              return { data: { ...newSession, assurance: 'email-otp', flowId: null } }
+            }
             return {
               data: {
                 ...newSession,
@@ -149,6 +169,20 @@ export const createAuth = (
           ctx.context.secret,
         )
         const current = token ? await ctx.context.internalAdapter.findSession(token) : null
+        if (
+          current?.session.assurance === 'email-otp' &&
+          ![
+            '/oauth2/authorize',
+            '/oauth2/consent',
+            '/oauth2/continue',
+            '/oauth2/public-client',
+            '/oauth2/end-session',
+            '/oauth2/end-session/confirm',
+          ].includes(ctx.path)
+        )
+          throw new APIError('FORBIDDEN', {
+            message: 'この操作にはパスキーで再ログインしてください。',
+          })
         if (current?.session.assurance === 'setup') {
           const allowed = [
             '/passkey/generate-register-options',
@@ -174,7 +208,12 @@ export const createAuth = (
         otpLength: 6,
         expiresIn: 300,
         allowedAttempts: 3,
-        storeOTP: 'hashed',
+        disableSignUp: flow?.purpose !== 'register',
+        // Better Auth keys sign-in codes by email. Bind login codes to their issuing flow as well.
+        storeOTP:
+          flow?.purpose === 'login'
+            ? { hash: (otp) => makeSignature(`login:${flow.id}:${otp}`, config.BETTER_AUTH_SECRET) }
+            : 'hashed',
         sendVerificationOTP: async ({ email, otp, type }) => {
           if (type !== 'sign-in')
             throw new APIError('FORBIDDEN', { message: 'このメール確認は利用できません。' })
@@ -194,7 +233,7 @@ export const createAuth = (
         authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
         registration: {
           afterVerification: async ({ verification, user: account }) => {
-            if (flow && verification.registrationInfo)
+            if (flow && flow.purpose !== 'login' && verification.registrationInfo)
               await db
                 .update(schema.identityFlow)
                 .set({ credentialId: verification.registrationInfo.credential.id })
@@ -261,7 +300,8 @@ export const createAuth = (
           page: '/enroll',
           consentReferenceId: () => undefined,
           shouldRedirect: async ({ session: current, user: account }) =>
-            current.assurance !== 'passkey' || !account.onboardingComplete,
+            !['passkey', 'email-otp'].includes(String(current.assurance)) ||
+            !account.onboardingComplete,
         },
       }),
     ],

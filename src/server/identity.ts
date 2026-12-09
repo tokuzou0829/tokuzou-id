@@ -149,6 +149,7 @@ export const finishIdentityFlow = async (
 ) => {
   if (
     !flow ||
+    flow.purpose === 'login' ||
     current.session.assurance !== 'setup' ||
     current.session.flowId !== flow.id ||
     current.user.email !== flow.email

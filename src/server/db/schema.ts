@@ -181,7 +181,7 @@ export const identityFlow = pgTable('identity_flow', {
   id: text('id').primaryKey(),
   tokenHash: text('token_hash').notNull().unique(),
   email: text('email').notNull(),
-  purpose: text('purpose', { enum: ['register', 'recover'] }).notNull(),
+  purpose: text('purpose', { enum: ['register', 'recover', 'login'] }).notNull(),
   credentialId: text('credential_id'),
   invitationId: text('invitation_id').references(() => invitation.id),
   expiresAt: timestamp('expires_at').notNull(),

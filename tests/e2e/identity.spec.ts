@@ -82,6 +82,73 @@ test.beforeEach(async ({ page, request }) => {
   authenticator = { client, id: authenticatorId }
 })
 
+const signInWithEmail = async (page: Page, email: string) => {
+  const address = page.getByLabel('メールアドレス', { exact: true })
+  await expect(address).toHaveAttribute('autocomplete', 'email')
+  await expect(address).toHaveAttribute('name', 'email')
+  await expect(address).toHaveAttribute('type', 'email')
+  // Some autofill providers populate the DOM without dispatching an input event.
+  await address.evaluate((field: HTMLInputElement, value) => {
+    field.value = value
+  }, email)
+  await page.getByRole('button', { name: '確認コードを送信' }).click()
+  const field = page.getByLabel('確認コード', { exact: true })
+  await expect(field).toHaveAttribute('autocomplete', 'one-time-code')
+  await expect(field).toHaveAttribute('inputmode', 'numeric')
+  await expect(page.getByText(email, { exact: true })).toBeVisible()
+  await field.fill(await mailbox(page, email))
+  await page.getByRole('button', { name: 'ログイン', exact: true }).click()
+}
+
+test('offers email in sign-in help for passkey users and as the primary action on unsupported browsers', async ({
+  page,
+}) => {
+  const email = 'admin@example.test'
+  await enroll(page, email, '管理者')
+  await page.context().clearCookies()
+  await page.request.post('http://127.0.0.1:4443/__test/clear-throttle')
+  await page.goto('/sign-in')
+  const help = page.getByText('ログインに困っていますか？', { exact: true })
+  const temporaryLogin = page.getByRole('button', { name: '一時的にメールでログイン' })
+  const recovery = page.getByRole('link', { name: 'アカウントの復旧' })
+  await expect(page.getByRole('button', { name: 'パスキーでログイン', exact: true })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'メールでログイン', exact: true })).toBeHidden()
+  await expect(temporaryLogin).toBeHidden()
+  await expect(recovery).toBeHidden()
+  await page.evaluate(() => {
+    navigator.credentials.get = async () => {
+      throw new DOMException('Cancelled', 'NotAllowedError')
+    }
+  })
+  await page.getByRole('button', { name: 'パスキーでログイン' }).click()
+  await expect(page.getByRole('alert')).toContainText('パスキーで認証できませんでした')
+  await help.press('Enter')
+  await expect(recovery).toBeVisible()
+  await temporaryLogin.click()
+  await signInWithEmail(page, email)
+  await expect(page).toHaveURL(/\/dashboard$/)
+  await expect(page.getByRole('link', { name: 'ロール', exact: true })).toHaveCount(0)
+  await page.getByRole('link', { name: 'アカウント設定' }).click()
+  await expect(page.getByRole('button', { name: 'アカウントを削除' })).toHaveCount(0)
+  await page.getByRole('tab', { name: 'パスキー' }).click()
+  await expect(page.getByRole('link', { name: /パスキーで再ログイン/ })).toBeVisible()
+  await page.context().clearCookies()
+  await page.request.post('http://127.0.0.1:4443/__test/clear-throttle')
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'PublicKeyCredential', { value: undefined })
+  })
+  await page.goto('/sign-in')
+  await expect(page.getByRole('button', { name: 'メールでログイン', exact: true })).toBeVisible()
+  await expect(page.getByLabel('メールアドレス', { exact: true })).toBeHidden()
+  await expect(page.getByRole('button', { name: /パスキー/ })).toHaveCount(0)
+  await help.click()
+  await expect(recovery).toBeVisible()
+  await expect(temporaryLogin).toHaveCount(0)
+  await page.getByRole('button', { name: 'メールでログイン', exact: true }).click()
+  await signInWithEmail(page, email)
+  await expect(page).toHaveURL(/\/dashboard$/)
+})
+
 test('registers with a real WebAuthn ceremony and manages the workspace', async ({ page }) => {
   await enroll(page, 'admin@example.test', '管理者')
   await page.getByRole('link', { name: '設定', exact: true }).click()
@@ -335,9 +402,8 @@ test('preserves OIDC authorization through email-invited registration and profil
       .replace(/\//g, '_')
       .replace(/=/g, '')
   }, verifier)
-  await page.goto(
-    `/api/auth/oauth2/authorize?${new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: `${testAppOrigin}/callback`, scope: 'openid profile offline_access', claims: JSON.stringify({ id_token: { email: null, email_verified: { essential: true } } }), state: 'browser-state', nonce: 'browser-nonce', code_challenge: challenge, code_challenge_method: 'S256' })}`,
-  )
+  const authorizeUrl = `/api/auth/oauth2/authorize?${new URLSearchParams({ response_type: 'code', client_id: clientId, redirect_uri: `${testAppOrigin}/callback`, scope: 'openid profile offline_access', claims: JSON.stringify({ id_token: { email: null, email_verified: { essential: true } } }), state: 'browser-state', nonce: 'browser-nonce', code_challenge: challenge, code_challenge_method: 'S256' })}`
+  await page.goto(authorizeUrl)
   await expect(page.getByRole('heading', { name: 'ログイン' })).toBeVisible()
   const authorization = new URL(page.url()).search
   await authenticator.client.send('WebAuthn.removeVirtualAuthenticator', {
@@ -408,6 +474,27 @@ test('preserves OIDC authorization through email-invited registration and profil
     name: '連携メンバー',
     picture: expect.stringMatching(/\/api\/icons\/avatars\/.+\.jpg$/),
   })
+  await page.context().clearCookies()
+  await page.request.post('http://127.0.0.1:4443/__test/clear-throttle')
+  await page.goto(`${authorizeUrl}&prompt=consent`)
+  await page.getByText('ログインに困っていますか？', { exact: true }).click()
+  await page.getByRole('button', { name: '一時的にメールでログイン' }).click()
+  await signInWithEmail(page, 'oidc-member@example.test')
+  await expect(page.getByRole('heading', { name: 'ブラウザー RPと連携' })).toBeVisible()
+  await page.getByRole('button', { name: '連携を許可' }).click()
+  await expect(page).toHaveURL(/\/callback\?.*code=/)
+  const callback = new URL(page.url())
+  expect(callback.searchParams.get('state')).toBe('browser-state')
+  const emailTokens = await page.request.post('/api/auth/oauth2/token', {
+    form: {
+      grant_type: 'authorization_code',
+      client_id: clientId,
+      code: callback.searchParams.get('code')!,
+      redirect_uri: `${testAppOrigin}/callback`,
+      code_verifier: verifier,
+    },
+  })
+  expect(emailTokens.status(), await emailTokens.text()).toBe(200)
 })
 
 test('recovers an account with OTP and replaces its previous passkey and sessions', async ({
@@ -418,7 +505,9 @@ test('recovers an account with OTP and replaces its previous passkey and session
     .map((cookie) => `${cookie.name}=${cookie.value}`)
     .join('; ')
   await page.request.post('http://127.0.0.1:4443/__test/clear-throttle')
-  await page.goto('/recover')
+  await page.goto('/sign-in')
+  await page.getByText('ログインに困っていますか？', { exact: true }).click()
+  await page.getByRole('link', { name: 'アカウントの復旧' }).click()
   await page.getByLabel('メールアドレス', { exact: true }).fill('admin@example.test')
   await page.getByRole('button', { name: '確認コードを送信' }).click()
   await expect(page.getByLabel('確認コード', { exact: true })).toBeVisible()
@@ -735,6 +824,86 @@ test('renders public pages in light, dark and mobile layouts without client erro
     .toBe(true)
   await page.screenshot({ path: 'test-results/sign-in-mobile.png', fullPage: true })
   expect(errors).toEqual([])
+})
+
+test('shows a published Discover app as an example on the signed-out home page', async ({
+  page,
+}) => {
+  await enroll(page, 'admin@example.test', '管理者')
+  const response = await page.request.post('/api/admin/client', {
+    headers: { origin: testAppOrigin },
+    data: {
+      name: '共有カレンダー',
+      description: '家族で予定を共有できます。',
+      publicUrl: 'https://calendar.example.test/start',
+      type: 'public',
+      discoverable: true,
+      redirectUris: [`${testAppOrigin}/callback`],
+    },
+  })
+  expect(response.status()).toBe(201)
+  await page.context().clearCookies()
+  await page.goto('/')
+  const examples = page.getByRole('region', { name: 'たとえば、こんなことができます' })
+  await expect(examples.getByRole('heading', { name: '共有カレンダー' })).toBeVisible()
+  await expect(examples).toContainText('家族で予定を共有できます。')
+  await expect(examples.getByRole('link')).toHaveAttribute(
+    'href',
+    'https://calendar.example.test/start',
+  )
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(examples.getByRole('heading', { name: '共有カレンダー' })).toBeInViewport()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('centers featured cards by count and respects reduced motion', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 })
+  const apps = ['カレンダー', '共有ノート', '資料ライブラリ'].map((name) => ({
+    clientId: name,
+    name,
+    description: null,
+    publicUrl: null,
+    icon: null,
+    banner: 'http://127.0.0.1:4443/__test/icon',
+  }))
+  let count = 0
+  await page.route('**/api/discover/featured', (route) =>
+    route.fulfill({ json: apps.slice(0, count) }),
+  )
+  const examples = page.getByRole('region', { name: 'たとえば、こんなことができます' })
+  const cards = examples.getByRole('article')
+  for (count = 0; count <= apps.length; count++) {
+    await page.goto('/')
+    await expect(page.getByRole('button', { name: '配色を切り替える' })).toBeEnabled()
+    await expect(cards).toHaveCount(count)
+    if (!count) {
+      await expect(examples).toHaveCount(0)
+      continue
+    }
+    await expect(cards.first().locator('img')).toHaveCSS('opacity', '1')
+    const [first, last] = await cards.evaluateAll((items) =>
+      [items[0]!, items[items.length - 1]!].map((item) => {
+        const { left, right, top } = item.getBoundingClientRect()
+        return { left, right, top }
+      }),
+    )
+    expect(last!.top).toBeCloseTo(first!.top, 0)
+    expect(first!.left).toBeCloseTo(1280 - last!.right, 0)
+  }
+  await expect(examples).not.toHaveCSS('animation-name', 'none')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect(examples).toHaveCSS('animation-name', 'none')
+  await expect(cards.first().locator('img')).toHaveCSS('opacity', '1')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect
+    .poll(() =>
+      cards.evaluateAll(([first, second]) => {
+        const a = first!.getBoundingClientRect()
+        const b = second!.getBoundingClientRect()
+        return b.left === a.left && b.top > a.bottom
+      }),
+    )
+    .toBe(true)
 })
 
 test('manages profile images and publishes application banners to Discover and consent', async ({

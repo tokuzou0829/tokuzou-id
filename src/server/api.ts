@@ -82,6 +82,8 @@ import { readImageMutation, serveIcon, withImageMutations, type IconBindings } f
 
 type Mailer = Parameters<typeof createAuth>[2]
 const IdSchema = z.strictObject({ id: z.string().min(1).max(200) })
+const OAuthRedirectSchema = z.object({ redirect: z.literal(true), url: z.string().min(1) })
+const invalidCodeMessage = '確認コードを確認するか、再送してください。'
 const secureCookie = (config: Config, value: string, age: number) =>
   `identity_flow=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${config.AUTH_BASE_URL.startsWith('https:') ? '; Secure' : ''}`
 const iso = (value: Date | null) => value?.toISOString() ?? null
@@ -150,6 +152,8 @@ export const handleApi = async (
         registrationMode: (await getSettings(db)).registrationMode,
         issuer: config.AUTH_BASE_URL,
       })
+    if (path === '/api/discover/featured' && request.method === 'GET')
+      return json(DiscoverSchema.parse(await getApplicationProfiles(db, null).limit(3)))
     const flow = await loadFlow(db, request)
     const auth = createAuth(db, config, sendMail, flow)
     // Both deletion endpoints use the provider's authorized client ID and the same transaction.
@@ -252,9 +256,14 @@ export const handleApi = async (
         input.purpose === 'register'
           ? !account?.onboardingComplete && !account?.banned
           : account?.onboardingComplete && !account.banned
-      if (!eligible)
-        return json({ ok: true, next: 'otp' }, 200, { 'Set-Cookie': secureCookie(config, '', 0) })
       const token = newToken()
+      if (!eligible)
+        return json({ ok: true, next: 'otp' }, 200, {
+          'Set-Cookie':
+            input.purpose === 'login'
+              ? secureCookie(config, token, 900)
+              : secureCookie(config, '', 0),
+        })
       const [pending] = await db
         .insert(identityFlow)
         .values({
@@ -278,20 +287,45 @@ export const handleApi = async (
     if (path === '/api/identity/verify' && request.method === 'POST') {
       const input = VerifyFlowSchema.parse(await readJson(request))
       await takeRateLimit(db, `otp:verify:${ip}`, 30, 900)
-      if (!flow) throw new HttpError(400, '確認コードを再送して、もう一度お試しください。')
+      if (!flow || (input.purpose && input.purpose !== flow.purpose))
+        throw new HttpError(400, invalidCodeMessage)
       if (
         flow.purpose === 'register' &&
         !(await canRegister(db, flow.email, config.BOOTSTRAP_ADMIN_EMAIL, flow.invitationId))
       )
         throw new HttpError(403, '登録には管理者からの招待が必要です。')
       // The disabled public OTP endpoint is called only through this purpose-bound flow.
-      const response = await auth.api.signInEmailOTP({
-        headers: request.headers,
-        body: { email: flow.email, otp: input.otp },
-        asResponse: true,
-      })
-      if (!response.ok) return response
-      return json({ ok: true }, 200, new Headers(response.headers))
+      const result = await auth.api
+        .signInEmailOTP({
+          headers: request.headers,
+          body: {
+            email: flow.email,
+            otp: input.otp,
+            ...(flow.purpose === 'login' && input.oauth_query
+              ? { oauth_query: input.oauth_query }
+              : {}),
+          },
+          returnHeaders: true,
+        })
+        .catch((error: unknown) => {
+          if (flow.purpose === 'login' && isAPIError(error)) {
+            if (error.body?.error === 'invalid_signature')
+              throw new HttpError(
+                400,
+                '認可リクエストの有効期限が切れているか無効です。連携アプリからやり直してください。',
+              )
+            if (error.statusCode === 400 || error.body?.code === 'TOO_MANY_ATTEMPTS')
+              throw new HttpError(400, invalidCodeMessage)
+          }
+          throw error
+        })
+      const headers = new Headers(result.headers)
+      if (flow.purpose !== 'login') return json({ ok: true }, 200, headers)
+      headers.append('Set-Cookie', secureCookie(config, '', 0))
+      const redirectTo = input.oauth_query
+        ? OAuthRedirectSchema.parse(result.response).url
+        : undefined
+      return json({ ok: true, redirectTo }, 200, headers)
     }
 
     const current = await auth.api.getSession({ headers: request.headers })
@@ -301,6 +335,7 @@ export const handleApi = async (
       const enrollment =
         current.session.assurance === 'setup' &&
         flow &&
+        flow.purpose !== 'login' &&
         flow.id === current.session.flowId &&
         flow.email === current.user.email
           ? {
@@ -361,17 +396,32 @@ export const handleApi = async (
       return json({ ok: true }, 200, { 'Set-Cookie': secureCookie(config, '', 0) })
     }
     if (
-      current.session.assurance !== 'passkey' ||
+      !['passkey', 'email-otp'].includes(current.session.assurance) ||
       !current.user.onboardingComplete ||
       current.user.banned
     )
       throw new HttpError(403, 'パスキーでのログインを完了してください。')
 
+    if (
+      current.session.assurance === 'email-otp' &&
+      ![
+        '/api/discover',
+        '/api/application/profile',
+        '/api/account',
+        '/api/account/profile',
+        '/api/account/session/revoke',
+        '/api/account/consent/revoke',
+      ].includes(path)
+    )
+      throw new HttpError(403, 'この操作にはパスキーで再ログインしてください。')
+
     if (path === '/api/discover' && request.method === 'GET')
-      return json(DiscoverSchema.parse(await getApplicationProfiles(db, current.user.id)))
+      return json(
+        DiscoverSchema.parse(await getApplicationProfiles(db, { userId: current.user.id })),
+      )
     if (path === '/api/application/profile' && request.method === 'GET') {
       const id = IdSchema.shape.id.parse(url.searchParams.get('client_id'))
-      const [profile] = await getApplicationProfiles(db, current.user.id, id)
+      const [profile] = await getApplicationProfiles(db, { userId: current.user.id, clientId: id })
       if (!profile) throw new HttpError(404, '接続アプリを確認できません。')
       return json(ApplicationProfileSchema.parse(profile))
     }
@@ -613,7 +663,12 @@ export const handleApi = async (
         db
           .select({ count: count() })
           .from(session)
-          .where(and(eq(session.assurance, 'passkey'), gt(session.expiresAt, new Date()))),
+          .where(
+            and(
+              inArray(session.assurance, ['passkey', 'email-otp']),
+              gt(session.expiresAt, new Date()),
+            ),
+          ),
         db
           .select({ count: count() })
           .from(invitation)

@@ -100,7 +100,7 @@ export const AppShell = () => {
       window.location.replace('/sign-in')
     if (viewer.data?.session.assurance === 'setup') window.location.replace('/enroll')
   }, [viewer.data, viewer.error])
-  if (!viewer.data || viewer.data.session.assurance !== 'passkey')
+  if (!viewer.data || !['passkey', 'email-otp'].includes(viewer.data.session.assurance))
     return (
       <main className="mx-auto max-w-5xl p-8">
         <Brand />
@@ -119,7 +119,8 @@ export const AppShell = () => {
       </main>
     )
   const current = viewer.data
-  const administrator = current.user.roleIds.includes('admin')
+  const administrator =
+    current.session.assurance === 'passkey' && current.user.roleIds.includes('admin')
   const allowed = (access: string) =>
     access === 'always' ||
     administrator ||
@@ -226,7 +227,19 @@ export const AppShell = () => {
           ) ? (
             <Outlet />
           ) : (
-            <Notice error>このページの表示権限がありません。</Notice>
+            <Notice error>
+              {current.session.assurance === 'email-otp' ? (
+                <>
+                  管理画面を開くには、
+                  <a className="underline" href="/sign-in">
+                    パスキーで再ログイン
+                  </a>
+                  してください。
+                </>
+              ) : (
+                'このページの表示権限がありません。'
+              )}
+            </Notice>
           )}
         </main>
       </div>

@@ -207,6 +207,7 @@ const ApplicationForm = ({
           <Label htmlFor="app-discoverable">みつけるで公開</Label>
           <p id="discover-hint" className="text-xs leading-relaxed text-muted-foreground">
             このアプリを利用できるユーザーの「みつける」に表示します。
+            利用ロールを制限しない場合は、ログイン前のトップページでも紹介されることがあります。
           </p>
         </div>
         <Switch

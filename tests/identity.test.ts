@@ -119,6 +119,147 @@ afterAll(async () => {
   await database.pg.close()
 })
 
+describe('email code login', () => {
+  const email = 'admin@example.test'
+  const start = (purpose: 'login' | 'recover' = 'login') =>
+    request('/api/identity/start', { email, purpose })
+  const verify = (otp: string) => request('/api/identity/verify', { otp, purpose: 'login' })
+  const latestCode = () => mailbox.at(-1)!.text.match(/\d{6}/)![0]!
+  const allowResend = () => database.pg.exec('TRUNCATE identity_rate_limit')
+  const createAccount = async () => {
+    const account = await trustedAdmin()
+    cookies.clear()
+    await allowResend()
+    return account
+  }
+
+  it('issues a seven-day personal session to an admin and requires passkey sign-in for management', async () => {
+    const account = await createAccount()
+    await putKey(account.id, 'personal-key')
+    const [other] = await database.db.select().from(session)
+    await database.db
+      .insert(oauthClient)
+      .values({ id: 'rp', clientId: 'rp', redirectUris: ['https://example.test/callback'] })
+    await database.db.insert(oauthConsent).values({
+      id: 'old-consent',
+      clientId: 'rp',
+      userId: account.id,
+      scopes: ['openid'],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
+    expect((await start()).status).toBe(200)
+    const flowCookie = cookies.get('identity_flow')!
+    const code = latestCode()
+    const invalidAuthorization = await request('/api/identity/verify', {
+      otp: code,
+      purpose: 'login',
+      oauth_query: 'sig=invalid',
+    })
+    expect(invalidAuthorization.status).toBe(400)
+    expect(await invalidAuthorization.json()).toMatchObject({
+      message: expect.stringContaining('連携アプリから'),
+    })
+    expect(await (await verify(code)).json()).toEqual({ ok: true })
+    expect(await (await request('/api/me')).json()).toMatchObject({
+      user: { roleIds: ['admin'] },
+      session: { assurance: 'email-otp' },
+      permissions: [],
+      enrollment: null,
+    })
+    const [signedIn] = await database.db
+      .select()
+      .from(session)
+      .where(eq(session.assurance, 'email-otp'))
+    expect(signedIn!.flowId).toBeNull()
+    expect(
+      (signedIn!.expiresAt.getTime() - signedIn!.createdAt.getTime()) / 86_400_000,
+    ).toBeCloseTo(7)
+    expect((await request('/api/account/profile', { name: 'Updated' })).status).toBe(200)
+    expect((await request('/api/account/session/revoke', { id: other!.id })).status).toBe(200)
+    expect((await request('/api/account/consent/revoke', { id: 'old-consent' })).status).toBe(200)
+    for (const [path, body] of [
+      ['/api/admin/overview', undefined],
+      ['/api/admin/settings', { registrationMode: 'public' }],
+      ['/api/auth/passkey/generate-register-options', undefined],
+      ['/api/auth/passkey/update-passkey', { id: 'personal-key', name: 'Updated' }],
+      ['/api/account/passkey/delete', { id: 'personal-key' }],
+      ['/api/account/delete', {}],
+    ] as const)
+      expect((await request(path, body)).status, path).toBe(403)
+    cookies.set('identity_flow', flowCookie)
+    expect((await verify(code)).status).toBe(400)
+    expect(
+      (await database.db.select().from(identityFlow).where(eq(identityFlow.purpose, 'login')))[0]
+        ?.consumedAt,
+    ).toBeInstanceOf(Date)
+  })
+
+  it('shows the same send result for unknown, unfinished and suspended accounts', async () => {
+    await database.db.insert(user).values([
+      { id: 'unfinished', name: 'Pending', email: 'pending@example.test' },
+      {
+        id: 'banned',
+        name: 'Banned',
+        email: 'banned@example.test',
+        onboardingComplete: true,
+        banned: true,
+      },
+    ])
+    for (const address of ['unknown@example.test', 'pending@example.test', 'banned@example.test']) {
+      const response = await request('/api/identity/start', { email: address, purpose: 'login' })
+      expect(await response.json()).toEqual({ ok: true, next: 'otp' })
+      expect(response.headers.get('set-cookie')).toMatch(/identity_flow=[0-9a-f]{64};/)
+      expect((await verify('000000')).status).toBe(400)
+    }
+    expect(mailbox).toHaveLength(0)
+    expect(await database.db.select().from(session)).toHaveLength(0)
+    expect(await database.db.select().from(user)).toHaveLength(2)
+  })
+
+  it('binds login codes to the issuing flow and rejects a login code in recovery', async () => {
+    await createAccount()
+    await start('recover')
+    const recovery = cookies.get('identity_flow')!
+    await allowResend()
+    await start()
+    const oldLogin = cookies.get('identity_flow')!
+    expect((await start()).status).toBe(429)
+    await allowResend()
+    await start()
+    const latestLogin = cookies.get('identity_flow')!
+    const code = latestCode()
+    cookies.set('identity_flow', recovery)
+    expect((await request('/api/identity/verify', { otp: code, purpose: 'recover' })).status).toBe(
+      400,
+    )
+    cookies.set('identity_flow', oldLogin)
+    expect((await verify(code)).status).toBe(400)
+    cookies.set('identity_flow', latestLogin)
+    expect((await verify(code)).status).toBe(200)
+  })
+
+  it('expires login codes, limits guesses and rechecks eligibility before issuing the session', async () => {
+    const account = await createAccount()
+    await start()
+    await database.db.update(verification).set({ expiresAt: new Date(Date.now() - 1) })
+    expect((await verify(latestCode())).status).toBe(400)
+    await allowResend()
+    await start()
+    const code = latestCode()
+    const wrong = code === '000000' ? '000001' : '000000'
+    for (let attempt = 0; attempt < 3; attempt++) expect((await verify(wrong)).status).toBe(400)
+    expect((await verify(code)).status).toBe(400)
+    await allowResend()
+    await start()
+    await database.db.update(user).set({ banned: true }).where(eq(user.id, account.id))
+    expect((await verify(latestCode())).status).toBe(403)
+    expect(
+      await database.db.select().from(session).where(eq(session.assurance, 'email-otp')),
+    ).toHaveLength(0)
+  })
+})
+
 describe('registration and recovery boundaries', () => {
   it('defaults to invite-only and does not send OTP to an uninvited email', async () => {
     expect(await (await request('/api/status')).json()).toMatchObject({

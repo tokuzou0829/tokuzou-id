@@ -34,10 +34,12 @@ export const getApplicationRolePolicy = async (db: Database, clientId: string) =
   }
 }
 
-const applicationRoleCondition = (db: Database, userId: string) => {
+const applicationRoleCondition = (db: Database, userId: string | undefined) => {
   const forClient = eq(applicationAllowedRole.clientId, oauthClient.clientId)
+  const unrestricted = notExists(db.select().from(applicationAllowedRole).where(forClient))
+  if (userId === undefined) return unrestricted
   return or(
-    notExists(db.select().from(applicationAllowedRole).where(forClient)),
+    unrestricted,
     exists(
       db
         .select()
@@ -56,7 +58,10 @@ export const canUseApplication = async (db: Database, userId: string, clientId: 
   return !!client
 }
 
-export const getApplicationProfiles = (db: Database, userId: string, clientId?: string) =>
+export const getApplicationProfiles = (
+  db: Database,
+  viewer: { userId: string; clientId?: string } | null,
+) =>
   db
     .select({
       clientId: oauthClient.clientId,
@@ -71,10 +76,10 @@ export const getApplicationProfiles = (db: Database, userId: string, clientId?: 
     .where(
       and(
         or(eq(oauthClient.disabled, false), isNull(oauthClient.disabled)),
-        applicationRoleCondition(db, userId),
-        clientId === undefined
+        applicationRoleCondition(db, viewer?.userId),
+        viewer?.clientId === undefined
           ? and(eq(oauthClient.referenceId, 'default'), eq(applicationProfile.discoverable, true))
-          : eq(oauthClient.clientId, clientId),
+          : eq(oauthClient.clientId, viewer.clientId),
       ),
     )
     .orderBy(oauthClient.name, oauthClient.clientId)

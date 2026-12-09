@@ -2,9 +2,11 @@ import { z } from 'zod'
 import { PermissionSchema, RoleSchema, RoleIdsSchema, OptionalRoleIdsSchema } from './permissions'
 
 export const EmailSchema = z.email().trim().toLowerCase()
+const FlowPurposeSchema = z.enum(['register', 'recover', 'login'])
+export type FlowPurpose = z.infer<typeof FlowPurposeSchema>
 export const StartFlowSchema = z.strictObject({
   email: EmailSchema,
-  purpose: z.enum(['register', 'recover']),
+  purpose: FlowPurposeSchema,
   inviteCode: z
     .string()
     .trim()
@@ -27,7 +29,15 @@ export const EmailInvitationInputSchema = z.strictObject({
   email: EmailSchema,
   roleIds: RoleIdsSchema.default(['user']),
 })
-export const VerifyFlowSchema = z.strictObject({ otp: z.string().regex(/^\d{6}$/) })
+export const VerifyFlowSchema = z.strictObject({
+  otp: z.string().regex(/^\d{6}$/),
+  purpose: FlowPurposeSchema.optional(),
+  oauth_query: z.string().min(1).optional(),
+})
+export const VerifyFlowResultSchema = z.object({
+  ok: z.literal(true),
+  redirectTo: z.string().optional(),
+})
 export const FinishFlowSchema = z.strictObject({ name: z.string().trim().min(1).max(100) })
 export const PublicUrlSchema = z
   .url({ protocol: /^https?$/, normalize: true })

@@ -18,6 +18,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs'
 
 export const Account = () => {
   const viewer = useViewer()
+  const canManageSecurity = viewer.session.assurance === 'passkey'
   const resource = useResource('/account', AccountSchema)
   const [name, setName] = useState(viewer.user.name)
   const [icon, setIcon] = useState<File | null | undefined>(undefined)
@@ -121,26 +122,31 @@ export const Account = () => {
             <p className="mb-5 mt-2 text-sm text-muted-foreground">
               アカウントと登録情報を削除します。この操作は取り消せません。
             </p>
-            <ConfirmAction
-              title="アカウントを削除しますか？"
-              description={`${viewer.user.email} のアカウント、パスキー、すべてのセッション、アプリへの同意を削除します。この操作は取り消せません。招待制の場合、削除後はもう一度招待を受けるまでアカウントを作成できません。`}
-              destructive
-              disabled={pending}
-              onConfirm={() => {
-                void run(async () => {
-                  await action('/account/delete', {})
-                  window.location.assign('/sign-in')
-                }, 'アカウントを削除しました。')
-              }}
-            >
-              <Button variant="destructive">アカウントを削除</Button>
-            </ConfirmAction>
+            {canManageSecurity ? (
+              <ConfirmAction
+                title="アカウントを削除しますか？"
+                description={`${viewer.user.email} のアカウント、パスキー、すべてのセッション、アプリへの同意を削除します。この操作は取り消せません。招待制の場合、削除後はもう一度招待を受けるまでアカウントを作成できません。`}
+                destructive
+                disabled={pending}
+                onConfirm={() => {
+                  void run(async () => {
+                    await action('/account/delete', {})
+                    window.location.assign('/sign-in')
+                  }, 'アカウントを削除しました。')
+                }}
+              >
+                <Button variant="destructive">アカウントを削除</Button>
+              </ConfirmAction>
+            ) : (
+              <PasskeySignInLink />
+            )}
           </section>
         </TabsContent>
         <TabsContent value="security">
           <section className="surface overflow-hidden">
             <div className="p-6">
               <h2 className="mb-2 font-medium">登録済みのパスキー</h2>
+              {!canManageSecurity && <PasskeySignInLink />}
             </div>
             {!resource.data ? (
               <div className="p-6">
@@ -148,35 +154,43 @@ export const Account = () => {
               </div>
             ) : (
               <div className="space-y-1">
-                {resource.data.passkeys.map((key) => (
-                  <PasskeyRow
-                    key={key.id}
-                    passkey={key}
-                    pending={pending}
-                    rename={(newName) => {
-                      void run(async () => {
-                        const result = await authClient.passkey.updatePasskey({
-                          id: key.id,
-                          name: newName,
-                        })
-                        if (result.error) throw new Error(result.error.message)
-                      }, 'パスキーの名前を変更しました。')
-                    }}
-                    remove={() => {
-                      void run(
-                        () => action('/account/passkey/delete', { id: key.id }),
-                        'パスキーを削除しました。',
-                      )
-                    }}
-                  />
-                ))}
+                {resource.data.passkeys.map((key) =>
+                  canManageSecurity ? (
+                    <PasskeyRow
+                      key={key.id}
+                      passkey={key}
+                      pending={pending}
+                      rename={(newName) => {
+                        void run(async () => {
+                          const result = await authClient.passkey.updatePasskey({
+                            id: key.id,
+                            name: newName,
+                          })
+                          if (result.error) throw new Error(result.error.message)
+                        }, 'パスキーの名前を変更しました。')
+                      }}
+                      remove={() => {
+                        void run(
+                          () => action('/account/passkey/delete', { id: key.id }),
+                          'パスキーを削除しました。',
+                        )
+                      }}
+                    />
+                  ) : (
+                    <p key={key.id} className="px-6 pb-4">
+                      {key.name ?? 'パスキー'}
+                    </p>
+                  ),
+                )}
               </div>
             )}
-            <form onSubmit={add} className="p-6">
-              <Button className="rounded-md" disabled={pending}>
-                {pending ? <PendingIcon /> : <Plus />}追加
-              </Button>
-            </form>
+            {canManageSecurity && (
+              <form onSubmit={add} className="p-6">
+                <Button className="rounded-md" disabled={pending}>
+                  {pending ? <PendingIcon /> : <Plus />}追加
+                </Button>
+              </form>
+            )}
           </section>
         </TabsContent>
         <TabsContent value="sessions">
@@ -265,6 +279,12 @@ export const Account = () => {
     </>
   )
 }
+
+const PasskeySignInLink = () => (
+  <a className="text-sm underline" href="/sign-in">
+    この操作にはパスキーで再ログインしてください。
+  </a>
+)
 
 const PasskeyRow = ({
   passkey,

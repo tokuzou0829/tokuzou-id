@@ -6,7 +6,8 @@ import { getApplicationCapabilities } from '@/lib/permissions'
 
 export const Dashboard = () => {
   const viewer = useViewer()
-  const administrator = viewer.user.roleIds.includes('admin')
+  const administrator =
+    viewer.session.assurance === 'passkey' && viewer.user.roleIds.includes('admin')
   const applications = getApplicationCapabilities(viewer.permissions)
   if (!administrator && !viewer.permissions.length)
     return (

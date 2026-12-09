@@ -111,6 +111,34 @@
     @apply text-4xl font-medium tracking-tight;
     font-variant-numeric: tabular-nums;
   }
+  html:has(.home-page) {
+    scrollbar-gutter: stable both-edges;
+  }
+  .home-example-cards > article {
+    @apply w-full max-w-sm sm:w-[calc((100%-1.25rem)/2)] lg:flex-1;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .home-examples {
+      animation: home-examples-enter 360ms ease-out;
+    }
+    .home-examples img {
+      opacity: 0;
+      transition: opacity 220ms ease-out;
+    }
+    .home-examples img[data-loaded] {
+      opacity: 1;
+    }
+  }
+}
+@keyframes home-examples-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,

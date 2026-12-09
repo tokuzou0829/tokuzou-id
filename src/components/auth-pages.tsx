@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Fingerprint, ImagePlus, IdCard, KeyRound, Mail, RefreshCw, UserRound } from 'lucide-react'
 import { iconMutationBody } from '@/lib/icons'
 import { IconPicker } from './icon-picker'
@@ -10,7 +10,9 @@ import { action, api, ApiError } from '@/lib/api-client'
 import {
   ApplicationProfileSchema,
   type ApplicationProfile,
+  type FlowPurpose,
   StartFlowResultSchema,
+  VerifyFlowResultSchema,
   ViewerSchema,
 } from '@/lib/contracts'
 import { useResource } from '@/lib/use-resource'
@@ -27,6 +29,12 @@ const authError = (reason: unknown) =>
 
 export const SignIn = () => {
   const hydrated = useHydrated()
+  const supportsPasskey =
+    hydrated &&
+    window.isSecureContext &&
+    typeof window.PublicKeyCredential === 'function' &&
+    typeof navigator.credentials?.get === 'function'
+  const [useEmail, setUseEmail] = useState(false)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   const signIn = async () => {
@@ -41,6 +49,20 @@ export const SignIn = () => {
       setPending(false)
     }
   }
+  if (useEmail)
+    return (
+      <EmailFlow
+        purpose="login"
+        onUsePasskey={
+          supportsPasskey
+            ? () => {
+                setUseEmail(false)
+                setError('')
+              }
+            : undefined
+        }
+      />
+    )
   return (
     <AuthFrame>
       <h1 className="page-heading mb-8">ログイン</h1>
@@ -49,66 +71,121 @@ export const SignIn = () => {
           {error}
         </Notice>
       )}
-      <Button
-        className="h-11 w-full"
-        disabled={pending || !hydrated}
-        onClick={() => {
-          void signIn()
-        }}
-      >
-        {pending ? <PendingIcon /> : <Fingerprint />}パスキーでログイン
-      </Button>
-      <div className="mt-6 grid gap-4 text-sm">
-        <a
-          href="/register"
-          onClick={(e) => {
-            e.preventDefault()
-            location.assign(withQuery('/register'))
-          }}
-        >
-          アカウント登録
-        </a>
+      {!hydrated ? (
+        <div role="status" aria-label="ログイン方法を確認中">
+          <PendingIcon />
+        </div>
+      ) : supportsPasskey ? (
+        <Button className="h-11 w-full" disabled={pending} onClick={() => void signIn()}>
+          {pending ? <PendingIcon /> : <Fingerprint />}パスキーでログイン
+        </Button>
+      ) : (
+        <Button className="h-11 w-full" onClick={() => setUseEmail(true)}>
+          <Mail />
+          メールでログイン
+        </Button>
+      )}
+      <AccountLinks
+        onEmailLogin={supportsPasskey ? () => setUseEmail(true) : undefined}
+        pending={pending}
+      />
+    </AuthFrame>
+  )
+}
+
+const AccountLinks = ({
+  onEmailLogin,
+  pending,
+}: {
+  onEmailLogin?: () => void
+  pending?: boolean
+}) => (
+  <div className="mt-6 grid gap-4 text-sm">
+    <a
+      href="/register"
+      onClick={(e) => {
+        e.preventDefault()
+        location.assign(withQuery('/register'))
+      }}
+    >
+      アカウント登録
+    </a>
+    <details className="text-muted-foreground">
+      <summary className="w-fit cursor-pointer">ログインに困っていますか？</summary>
+      <div className="mt-2 grid justify-items-start gap-1 border-l pl-4">
         <a
           href="/recover"
-          className="text-muted-foreground"
+          className="py-2 hover:underline"
           onClick={(e) => {
             e.preventDefault()
             location.assign(withQuery('/recover'))
           }}
         >
-          アカウントを復旧
+          アカウントの復旧
         </a>
+        {onEmailLogin && (
+          <button
+            type="button"
+            className="cursor-pointer py-2 hover:underline disabled:opacity-50"
+            disabled={pending}
+            onClick={onEmailLogin}
+          >
+            一時的にメールでログイン
+          </button>
+        )}
       </div>
-    </AuthFrame>
-  )
-}
+    </details>
+  </div>
+)
 
-export const EmailFlow = ({ purpose }: { purpose: 'register' | 'recover' }) => {
+export const EmailFlow = ({
+  purpose,
+  onUsePasskey,
+}: {
+  purpose: FlowPurpose
+  onUsePasskey?: () => void
+}) => {
   const hydrated = useHydrated()
   const [step, setStep] = useState<'email' | 'invite' | 'otp'>('email')
   const [email, setEmail] = useState('')
   const [inviteCode, setInviteCode] = useState('')
-  const [otp, setOtp] = useState('')
+  const [notice, setNotice] = useState('')
+  const otpField = useRef<HTMLInputElement>(null)
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
     setInviteCode(new URLSearchParams(location.search).get('invite') ?? '')
   }, [])
-  const submit = async (event: FormEvent) => {
+  const sendCode = async (address: string) => {
+    const result = await api('/identity/start', StartFlowResultSchema, {
+      email: address,
+      purpose,
+      ...(purpose === 'register' && inviteCode.trim() ? { inviteCode } : {}),
+    })
+    setStep(result.next)
+  }
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    const fields = new FormData(event.currentTarget)
     setPending(true)
     setError('')
+    setNotice('')
     try {
       if (step !== 'otp') {
-        const result = await api('/identity/start', StartFlowResultSchema, {
-          email: email.trim().toLowerCase(),
-          purpose,
-          ...(purpose === 'register' && inviteCode.trim() ? { inviteCode } : {}),
-        })
-        setStep(result.next)
+        const address = step === 'email' ? String(fields.get('email')).trim().toLowerCase() : email
+        setEmail(address)
+        await sendCode(address)
       } else {
-        await action('/identity/verify', { otp })
-        location.assign(withQuery('/enroll'))
+        const result = await api('/identity/verify', VerifyFlowResultSchema, {
+          otp: fields.get('otp'),
+          purpose,
+          ...(purpose === 'login' && new URLSearchParams(location.search).has('sig')
+            ? { oauth_query: location.search.slice(1) }
+            : {}),
+        })
+        location.assign(
+          purpose === 'login' ? (result.redirectTo ?? '/dashboard') : withQuery('/enroll'),
+        )
       }
     } catch (reason) {
       if (
@@ -124,6 +201,20 @@ export const EmailFlow = ({ purpose }: { purpose: 'register' | 'recover' }) => {
       setPending(false)
     }
   }
+  const resend = async () => {
+    setPending(true)
+    setError('')
+    setNotice('')
+    try {
+      await sendCode(email)
+      if (otpField.current) otpField.current.value = ''
+      setNotice('確認コードを再送しました。')
+    } catch (reason) {
+      setError(authError(reason))
+    } finally {
+      setPending(false)
+    }
+  }
   return (
     <AuthFrame>
       <h1 className="page-heading mb-8">
@@ -133,14 +224,18 @@ export const EmailFlow = ({ purpose }: { purpose: 'register' | 'recover' }) => {
             ? '招待コード'
             : purpose === 'register'
               ? 'アカウント登録'
-              : 'アカウントを復旧'}
+              : purpose === 'login'
+                ? 'メールアドレスでログイン'
+                : 'アカウントを復旧'}
       </h1>
       {error && (
         <Notice error className="mb-6">
           {error}
         </Notice>
       )}
+      {notice && <Notice className="mb-6">{notice}</Notice>}
       <form
+        key={step}
         className="grid gap-5"
         onSubmit={(e) => {
           void submit(e)
@@ -151,11 +246,13 @@ export const EmailFlow = ({ purpose }: { purpose: 'register' | 'recover' }) => {
             <Label htmlFor="identity-email">メールアドレス</Label>
             <Input
               id="identity-email"
+              name="email"
               type="email"
               autoComplete="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              disabled={!hydrated || pending}
+              autoCapitalize="none"
+              spellCheck={false}
+              defaultValue={email}
+              disabled={pending}
               required
             />
           </div>
@@ -183,14 +280,14 @@ export const EmailFlow = ({ purpose }: { purpose: 'register' | 'recover' }) => {
               <Label htmlFor="identity-otp">確認コード</Label>
               <Input
                 id="identity-otp"
+                name="otp"
+                ref={otpField}
                 inputMode="numeric"
                 autoComplete="one-time-code"
                 pattern="[0-9]{6}"
                 maxLength={6}
                 placeholder="000000"
                 className="h-12 text-center text-lg tracking-[0.4em]"
-                value={otp}
-                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
                 disabled={!hydrated || pending}
                 required
                 autoFocus
@@ -201,7 +298,9 @@ export const EmailFlow = ({ purpose }: { purpose: 'register' | 'recover' }) => {
         <Button type="submit" className="h-11" disabled={pending || !hydrated}>
           {pending && <PendingIcon />}
           {step === 'otp'
-            ? 'メールアドレスを確認'
+            ? purpose === 'login'
+              ? 'ログイン'
+              : 'メールアドレスを確認'
             : step === 'email' && purpose === 'register'
               ? '続ける'
               : '確認コードを送信'}
@@ -211,39 +310,54 @@ export const EmailFlow = ({ purpose }: { purpose: 'register' | 'recover' }) => {
         <Button
           variant="ghost"
           className="mt-3 w-full"
-          onClick={() => {
-            setStep('email')
-            setOtp('')
-            setError('')
-          }}
+          disabled={pending}
+          onClick={() => void resend()}
         >
           確認コードを再送
         </Button>
       )}
-      {step === 'invite' && (
+      {(step === 'invite' || step === 'otp') && (
         <Button
           variant="ghost"
           className="mt-3 w-full"
           disabled={pending}
           onClick={() => {
             setStep('email')
-            setInviteCode('')
+            if (step === 'invite') setInviteCode('')
             setError('')
+            setNotice('')
           }}
         >
           メールアドレスを変更
         </Button>
       )}
-      <a
-        href="/sign-in"
-        className="mt-6 block text-sm text-muted-foreground"
-        onClick={(e) => {
-          e.preventDefault()
-          location.assign(withQuery('/sign-in'))
-        }}
-      >
-        ログインに戻る
-      </a>
+      {purpose === 'login' ? (
+        <>
+          {onUsePasskey && (
+            <Button
+              variant="ghost"
+              className="mt-3 w-full"
+              disabled={pending}
+              onClick={onUsePasskey}
+            >
+              <Fingerprint />
+              パスキーでログインに戻る
+            </Button>
+          )}
+          <AccountLinks />
+        </>
+      ) : (
+        <a
+          href="/sign-in"
+          className="mt-6 block text-sm text-muted-foreground"
+          onClick={(e) => {
+            e.preventDefault()
+            location.assign(withQuery('/sign-in'))
+          }}
+        >
+          ログインに戻る
+        </a>
+      )}
     </AuthFrame>
   )
 }
